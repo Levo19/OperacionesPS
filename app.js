@@ -4863,72 +4863,158 @@ function actualizarHoraSugeridaCRM() {
 }
 
 function fetchPost(action, payload) { return fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: action, payload: payload }), headers: {'Content-Type': 'text/plain;charset=utf-8'} }).then(res => res.json()).then(data => { if(data.message) alert(data.message); return data; }).catch(err => { return { status: 'error', message: 'Fallo red' }; }); }
-// ── Cola offline ─────────────────────────────────────────────────────────────
+// ── Cola offline = DIARIO DE ENVÍOS (8-nov-2026) ─────────────────────────────
+// Regla de Luis: "lo grabado DEBE quedar en la base". Cada POST se anota en el diario
+// (localStorage) ANTES de salir y solo se borra cuando el SERVIDOR respondió (aceptó o
+// rechazó). Si no hubo red / se colgó / la app se cerró a mitad → queda en el diario y se
+// reenvía solo al reconectar o al reabrir la app. Las altas llevan localId → el reenvío es
+// idempotente (no duplica). Nada se borra del diario sin respuesta del servidor; un rechazo
+// en el reenvío NO se descarta solo: se queda marcado con su error para que el operador lo vea.
 const _OFFLINE_Q_KEY = 'sot_offline_queue';
-function _enqueueOffline(action, payload) {
-    try {
-        let q = JSON.parse(localStorage.getItem(_OFFLINE_Q_KEY) || '[]');
-        q.push({ action, payload, ts: Date.now() });
-        localStorage.setItem(_OFFLINE_Q_KEY, JSON.stringify(q));
-    } catch(e) {}
+const _Q_SID = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);   // esta sesión de la app
+const _Q_MAX_INTENTOS_ERR = 3;   // rechazos del servidor antes de dejarlo "con error" (no se borra)
+function _qRead() { try { const q = JSON.parse(localStorage.getItem(_OFFLINE_Q_KEY) || '[]'); return Array.isArray(q) ? q : []; } catch (e) { return []; } }
+function _qWrite(q) {
+    try { localStorage.setItem(_OFFLINE_Q_KEY, JSON.stringify(q)); window._qSinEspacio = false; }
+    catch (e) { window._qSinEspacio = true; }
+    try { _pintarCola(); } catch (e) {}
 }
-async function _processOfflineQueue() {
+function _qNuevoId() { return 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function _qAdd(action, payload) {
+    const qid = _qNuevoId();
+    const q = _qRead();
+    q.push({ qid, action, payload, ts: Date.now(), sid: _Q_SID, inflight: true, intentos: 0 });
+    _qWrite(q);
+    return qid;
+}
+function _qRemove(qid) { const q = _qRead(); const n = q.filter(i => i.qid !== qid); if (n.length !== q.length) _qWrite(n); }
+function _qPatch(qid, patch) { const q = _qRead(); const it = q.find(i => i.qid === qid); if (it) { Object.assign(it, patch); _qWrite(q); } }
+// Pendientes de subir = todo lo del diario que NO está en vuelo ahora mismo en esta sesión
+function _qPendientes() { return _qRead().filter(i => !(i.inflight && i.sid === _Q_SID)); }
+// compat: llamadas viejas
+function _enqueueOffline(action, payload) { const qid = _qAdd(action, payload); _qPatch(qid, { inflight: false }); }
+
+// opts.todos: incluye los ya rechazados (solo a pedido del operador) · opts.silencio: sin toasts (reintentos automáticos)
+async function _processOfflineQueue(opts) {
+    opts = opts || {};
     if (window._offlineQBusy) return;   // ya hay un vaciado en curso (online + resume pueden coincidir)
-    let q;
-    try { q = JSON.parse(localStorage.getItem(_OFFLINE_Q_KEY) || '[]'); } catch(e) { q = []; }
-    if (!q.length) return;
+    const lote = _qPendientes().filter(i => opts.todos || (i.intentos || 0) < _Q_MAX_INTENTOS_ERR);
+    if (!lote.length) return;
     window._offlineQBusy = true;
+    let enviados = 0, sinRed = 0, conError = 0;
     try {
-    mostrarToast(`🔄 Enviando ${q.length} acción(es) pendiente(s)...`, 'info');
-    let failed = [];
-    for (let item of q) {
-        try {
-            let res = await fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: item.action, payload: item.payload }), headers: {'Content-Type': 'text/plain;charset=utf-8'} }).then(r => r.json());
-            if (res.status === 'error') failed.push(item);
-        } catch(e) { failed.push(item); }
-    }
-    localStorage.setItem(_OFFLINE_Q_KEY, JSON.stringify(failed));
-    if (!failed.length) {
-        mostrarToast('✅ Acciones pendientes enviadas.', 'success');
-        // Limpiar entradas _queued del cajaData local — el BG refresh traerá las reales de GAS
-        window.cajaData = (window.cajaData || []).filter(c => !c._queued);
-        renderCaja(window.cajaData);
-        // Reservas en cola: quitar el flag (el refresh trae la real y reemplaza la temp)
-        (window.reservasData || []).forEach(r => { if (r._queued) delete r._queued; });
-        renderReservas(window.reservasData || []);
-        fetchDashboardDataBg();
-    } else {
-        mostrarToast(`⚠️ ${failed.length} acción(es) no se pudieron enviar aún.`, 'error');
-    }
+        if (!opts.silencio) mostrarToast(`🔄 Subiendo ${lote.length} registro(s) pendiente(s)...`, 'info');
+        for (const item of lote) {
+            if (!item.qid) item.qid = _qNuevoId();   // ítems de versiones viejas
+            let res;
+            try {
+                res = await fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: item.action, payload: item.payload }), headers: {'Content-Type': 'text/plain;charset=utf-8'} }).then(r => r.json());
+            } catch (e) { sinRed++; break; }   // sigue sin red: no tiene sentido seguir intentando el resto ahora
+            const q = _qRead();
+            const i = q.findIndex(x => x.qid === item.qid || (x.ts === item.ts && x.action === item.action && !x.qid));
+            if (res && res.status === 'error') {
+                // NO_AUTH / sesión vencida = transitorio: se reintenta siempre, nunca se cuenta como rechazo
+                const transitorio = /NO_AUTH|JWT|sesi[oó]n|token|Failed to fetch|network|Tiempo/i.test(String(res.message || ''));
+                if (i !== -1) {
+                    q[i].qid = item.qid; q[i].inflight = false;
+                    if (!transitorio) { q[i].intentos = (q[i].intentos || 0) + 1; q[i].error = String(res.message || 'Error').slice(0, 160); }
+                    _qWrite(q);
+                }
+                conError++;
+            } else {
+                if (i !== -1) { q.splice(i, 1); _qWrite(q); }
+                enviados++;
+            }
+        }
     } finally { window._offlineQBusy = false; }
+    _pintarCola();
+    if (enviados) {
+        // Limpiar entradas _queued locales — el refresco trae las reales de la base
+        window.cajaData = (window.cajaData || []).filter(c => !c._queued);
+        try { renderCaja(window.cajaData); } catch (e) {}
+        (window.reservasData || []).forEach(r => { if (r._queued) delete r._queued; });
+        try { renderReservas(window.reservasData || []); } catch (e) {}
+        fetchDashboardDataBg();
+    }
+    if (!_qPendientes().length) { if (enviados) mostrarToast('✅ Todo subido a la base de datos.', 'success'); }
+    else if (opts.silencio) return;
+    else if (conError) mostrarToast(`⚠️ ${conError} registro(s) fueron rechazados al subir. Toca la barra roja para verlos.`, 'error');
+    else if (sinRed) mostrarToast('📶 Aún sin conexión. Tus registros siguen guardados y se subirán solos.', 'error');
 }
-window.addEventListener('online',  () => { mostrarToast('📶 Conexión restaurada.', 'success'); _processOfflineQueue(); });
-window.addEventListener('offline', () => { mostrarToast('📶 Sin conexión. Las acciones se guardarán para reenviar.', 'error'); });
+window.addEventListener('online',  () => { mostrarToast('📶 Conexión restaurada. Subiendo pendientes…', 'success'); _processOfflineQueue(); });
+window.addEventListener('offline', () => { mostrarToast('📶 Sin conexión. Lo que registres se guarda y se sube solo al volver la señal.', 'error'); _pintarCola(); });
+// Reintento automático cada 30 s mientras haya algo pendiente
+setInterval(() => { if (navigator.onLine && _qPendientes().some(i => (i.intentos || 0) < _Q_MAX_INTENTOS_ERR)) _processOfflineQueue({ silencio: true }); }, 30000);
+// Al ocultar la app (cambiar de app / bloquear pantalla) se intenta subir lo pendiente al toque
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && navigator.onLine && _qPendientes().length) _processOfflineQueue({ silencio: true }); });
+// No dejar cerrar/recargar la app con registros sin subir (el navegador pide confirmación)
+window.addEventListener('beforeunload', (e) => {
+    if (_qRead().length > 0 || pendingPostRequests > 0) { e.preventDefault(); e.returnValue = 'Tienes registros sin subir a la base de datos.'; return e.returnValue; }
+});
+
+// Barra fija de "pendientes de subir" — visible SIEMPRE que haya algo en el diario (encima del lock de horario)
+function _pintarCola() {
+    const pend = _qPendientes();
+    let bar = document.getElementById('cola-bar');
+    if (!pend.length && !window._qSinEspacio) { if (bar) bar.remove(); window._colaAvisada = false; return; }
+    if (!bar) {
+        bar = document.createElement('div'); bar.id = 'cola-bar';
+        bar.style.cssText = 'position:fixed;left:8px;right:8px;bottom:calc(8px + env(safe-area-inset-bottom));z-index:2147483000;border-radius:16px;padding:12px 14px;color:#fff;font:700 13px/1.3 system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.35);display:flex;align-items:center;gap:10px;cursor:pointer;';
+        bar.onclick = _verCola;
+        document.body.appendChild(bar);
+    }
+    const conErr = pend.filter(i => i.error && (i.intentos || 0) >= _Q_MAX_INTENTOS_ERR).length;
+    bar.style.background = conErr || window._qSinEspacio ? '#b91c1c' : '#c2410c';
+    bar.innerHTML = '<span style="font-size:20px">' + (conErr ? '⛔' : '⏳') + '</span><span style="flex:1">'
+        + (window._qSinEspacio ? 'Memoria del celular llena: no se pudo guardar un registro. Avisa al administrador.'
+           : (pend.length + ' registro' + (pend.length > 1 ? 's' : '') + ' SIN SUBIR a la base de datos. No cierres la app.'
+              + (conErr ? '<br><small style="font-weight:600">' + conErr + ' con error — toca para ver</small>' : '<br><small style="font-weight:600">' + (navigator.onLine ? 'Subiendo…' : 'Sin señal: se suben solos al volver la conexión') + '</small>')))
+        + '</span><span style="background:rgba(255,255,255,.2);border-radius:10px;padding:6px 10px">Subir</span>';
+}
+function _verCola() {
+    if (navigator.onLine) _processOfflineQueue({ todos: true });
+    const pend = _qPendientes();
+    const conErr = pend.filter(i => i.error);
+    if (!conErr.length) return;
+    const NOMBRE = { abrir_operacion: 'Abrir lancha', registrar_movimiento: 'Pasajeros', registrar_transaccion: 'Caja', nueva_reserva: 'Reserva', asignar_reserva: 'Embarque', derivar_pase: 'Pase', pase_desde_reserva: 'Pase', zarpar_operacion: 'Zarpe', confirmar_llegada: 'Llegada', eliminar_movimiento: 'Eliminar', eliminar_transaccion: 'Eliminar caja', actualizar_adicionales: 'Adicionales', editar_operacion: 'Editar lancha', anular_operacion: 'Anular lancha', anular_pase: 'Anular pase', convertir_pase_a_compra: 'Compra' };
+    const txt = conErr.map(i => {
+        const p = i.payload || {};
+        const quien = p.nombre_contacto || p.cliente || p.aliado || p.categoria || p.id_operacion || '';
+        const monto = p.monto != null ? ' S/' + p.monto : (p.monto_total != null ? ' S/' + p.monto_total : '');
+        return '• ' + (NOMBRE[i.action] || i.action) + ' ' + quien + monto + ' (' + new Date(i.ts).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }) + ')\n   ↳ ' + (i.error || '');
+    }).join('\n');
+    alert('Estos registros fueron RECHAZADOS por el servidor y siguen guardados en tu celular.\nToma captura y avisa al administrador:\n\n' + txt);
+}
+window._verCola = _verCola;
+document.addEventListener('DOMContentLoaded', () => setTimeout(_pintarCola, 500));
 
 function fetchPostBg(action, payload) {
     pendingPostRequests++;
     window._lastPostAt = Date.now();
+    const qid = _qAdd(action, payload);   // al diario ANTES de enviar
     let dot = document.getElementById('sync-dot');
     if (dot) dot.className = 'w-2 h-2 rounded-full bg-amber-300 animate-ping';
     // WATCHDOG 25s: en iPhone un fetch puede COLGARSE (red suspendida a mitad) → la promesa
     // jamás resolvía → pendingPostRequests quedaba >0 PARA SIEMPRE → todos los refrescos de
     // fondo vetados → la card "Registrando…" eterna y la app "muerta". El settle único
     // garantiza que el contador SIEMPRE baja; si el fetch tardío al final responde, no
-    // decrementa doble ni encola doble (y el reenvío de la cola es idempotente por localId).
+    // decrementa doble (y el reenvío del diario es idempotente por localId).
     let settled = false;
     const settle = () => { if (settled) return false; settled = true; pendingPostRequests = Math.max(0, pendingPostRequests - 1); return true; };
     const okDot  = () => { if (dot && pendingPostRequests === 0) dot.className = 'w-2 h-2 rounded-full bg-emerald-300 animate-pulse'; };
+    // Sin respuesta del servidor → queda en el diario como pendiente (NO se revierte en pantalla:
+    // status 'queued' ≠ 'error', así ningún caller hace rollback ni el operador lo vuelve a cargar).
     const aCola  = (msg) => {
         if (dot) dot.className = 'w-2 h-2 rounded-full bg-red-400';
         setTimeout(okDot, 3000);
-        _enqueueOffline(action, payload);
-        mostrarToast('📶 Sin conexión. La acción se reintentará al reconectar.', 'error');
-        return { status: 'error', queued: true, message: msg };
+        _qPatch(qid, { inflight: false });
+        mostrarToast('📶 Sin conexión: quedó GUARDADO en el celular y se subirá solo al volver la señal.', 'error');
+        return { status: 'queued', queued: true, message: msg };
     };
     const req = fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: action, payload: payload }), headers: {'Content-Type': 'text/plain;charset=utf-8'} })
         .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
-        .then(d => { if (!settle()) return d; okDot(); return d; })
-        .catch(() => { if (!settle()) return { status: 'error', message: 'tarde' }; return aCola('Error de conexión'); });
+        .then(d => { _qRemove(qid); if (!settle()) return d; okDot(); return d; })   // el servidor respondió → sale del diario
+        .catch(() => { if (!settle()) return { status: 'queued', queued: true, message: 'tarde' }; return aCola('Error de conexión'); });
     const watchdog = new Promise(resolve => setTimeout(() => { if (settle()) resolve(aCola('Tiempo agotado')); }, 25000));
     return Promise.race([req, watchdog]);
 }

@@ -1,5 +1,5 @@
 // Service Worker — Operaciones PS
-const CACHE_NAME = 'ops-v104';
+const CACHE_NAME = 'ops-v105';
 const SHELL = [
     './index.html',
     './app.js',
@@ -90,4 +90,28 @@ self.addEventListener('fetch', e => {
         if (cached) { network.catch(() => {}); return cached; }   // red sigue en 2º plano actualizando caché
         return network.catch(() => new Response('Sin conexión', { status: 503 }));
     })());
+});
+
+// ── Web Push del VIGÍA del muelle (8-nov-2026): recordatorios al operador ──
+self.addEventListener('push', e => {
+    let d = {};
+    try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: 'Operaciones PS', body: e.data ? e.data.text() : '' }; }
+    e.waitUntil(self.registration.showNotification(d.title || 'Operaciones PS', {
+        body: d.body || '',
+        icon: d.icon || './logo.png',
+        badge: d.badge || './logo.png',
+        tag: d.tag || 'muelle-recordatorio',   // el nuevo reemplaza al anterior (no se apilan)
+        renotify: true,
+        requireInteraction: !!d.requireInteraction,
+        vibrate: [120, 60, 120, 60, 200],
+        data: { url: d.url || './' }
+    }));
+});
+self.addEventListener('notificationclick', e => {
+    e.notification.close();
+    const target = new URL((e.notification.data && e.notification.data.url) || './', self.location.href).href;
+    e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
+        for (const c of list) { if ('focus' in c) return c.focus(); }
+        return clients.openWindow(target);
+    }));
 });

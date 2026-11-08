@@ -32,9 +32,17 @@
           return _jsonResp(await window.SupaAPI.getDashboardData());
         }
         const parsed = JSON.parse((opts && opts.body) || '{}');
-        return _jsonResp(await window.SupaAPI.post(parsed.action, parsed.payload));
+        const res = await window.SupaAPI.post(parsed.action, parsed.payload);
+        // Sin red / timeout: NO es un rechazo del servidor → rechazar el fetch (como hacía GAS sin
+        // red) para que fetchPostBg lo guarde en el diario y lo reenvíe. Antes se devolvía
+        // {status:'error'} → la app lo revertía y el registro se PERDÍA (bug 8-nov-2026).
+        if (res && res._red) { const er = new TypeError('Failed to fetch (sin red)'); er._sinRed = true; throw er; }
+        return _jsonResp(res);
       }
-    } catch (e) { return _jsonResp({ status: 'error', message: (e && e.message) || 'Error' }); }
+    } catch (e) {
+      if (e && e._sinRed) throw e;
+      return _jsonResp({ status: 'error', message: (e && e.message) || 'Error' });
+    }
     return _origFetch(url, opts);
   };
 
@@ -141,6 +149,81 @@
 
   let _gerr = '';
 
+  // ════════════════════════════════════════════════════════════
+  //  VIGÍA DEL MUELLE (8-nov-2026)
+  //  · ping de presencia (quién abrió la app y a qué hora) → alerta a admins si no registró
+  //  · notificaciones push OBLIGATORIAS: sin permiso no se puede usar la app (recordatorios
+  //    de las 7 am, cada hora y antes del cierre llegan por aquí)
+  // ════════════════════════════════════════════════════════════
+  const VAPID_PUB = 'BPkQPrB4ngVzP-8NZlNmSMA2DgpKGRwgpdRPuHaqKkobiGvyPWxbvPaA7MPe9ekyIicnQrNZL1SYMUu9H3fpMNE';
+  let _lastPing = 0;
+  function pingPresencia(forzar) {
+    if (!forzar && Date.now() - _lastPing < 10 * 60 * 1000) return;
+    _lastPing = Date.now();
+    try { window.SupaAPI.ping(); } catch (e) {}
+  }
+  const _pushSoportado = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  function _b64u8(b64) { const p = '='.repeat((4 - b64.length % 4) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from([...raw].map(ch => ch.charCodeAt(0))); }
+  // Asegura que ESTE celular esté suscrito y registrado en la base (sin red: no bloquea, reintenta luego)
+  async function asegurarSuscripcion() {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: _b64u8(VAPID_PUB) });
+    const est = await window.SupaAPI.pushEstado(sub.endpoint);
+    if (!est || !est.suscrito) await window.SupaAPI.pushSuscribir(sub.toJSON());
+    return true;
+  }
+  function gatePushOverlay(modo) {
+    let ov = document.getElementById('push-gate');
+    if (!ov) {
+      ov = document.createElement('div'); ov.id = 'push-gate';
+      ov.style.cssText = 'position:fixed;inset:0;z-index:2147482000;background:linear-gradient(160deg,#56070c,#2a0306);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:28px 22px;text-align:center;font-family:system-ui,sans-serif;overflow:auto;';
+      document.body.appendChild(ov);
+    }
+    const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+    const pasos = modo === 'bloqueado'
+      ? (esIOS ? 'Abre <b>Ajustes → Notificaciones → Operaciones PS</b> y activa <b>Permitir notificaciones</b>.'
+               : 'Toca el <b>candado 🔒</b> (o los <b>⋮</b>) junto a la dirección → <b>Configuración del sitio / Permisos</b> → <b>Notificaciones → Permitir</b>.<br><br>Si usas la app instalada: mantén presionado su ícono → <b>Información de la app → Notificaciones → Permitir</b>.')
+      : modo === 'nosoporta'
+        ? (esIOS ? 'En iPhone primero instala la app: toca <b>Compartir ⬆️ → Agregar a inicio</b> y ábrela desde ese ícono.' : 'Este navegador no admite notificaciones. Abre la app en <b>Google Chrome</b>.')
+        : 'Te avisaremos a las <b>7 am</b> para empezar, te recordaremos <b>cada hora</b> si aún no registras nada y <b>antes del cierre</b> para que subas todo.';
+    const BTN = 'margin-top:22px;background:#e8b840;color:#2a0306;border:0;border-radius:16px;padding:16px 26px;font:800 16px system-ui;width:100%;max-width:340px;';
+    const btn = '<button id="pg-ok" style="' + BTN + '">' + (modo === 'pedir' ? '🔔 Activar notificaciones' : 'Ya lo activé') + '</button>';
+    ov.innerHTML = '<div style="font-size:54px;line-height:1">🔔</div>'
+      + '<div style="font:800 22px system-ui;margin-top:14px">Activa las notificaciones</div>'
+      + '<div style="opacity:.9;margin-top:10px;max-width:360px;font-size:15px;line-height:1.45">Para usar Operaciones PS es <b>obligatorio</b> recibir los avisos del muelle.</div>'
+      + '<div style="background:rgba(255,255,255,.1);border-radius:14px;padding:14px;margin-top:18px;max-width:360px;font-size:14px;line-height:1.5">' + pasos + '</div>'
+      + btn + '<div id="pg-msg" style="margin-top:12px;font-size:13px;opacity:.85;min-height:18px"></div>';
+    ov.querySelector('#pg-ok').onclick = async () => {
+      try { sTap(); } catch (e) {}
+      const msg = ov.querySelector('#pg-msg');
+      if (modo !== 'pedir') { location.reload(); return; }
+      try {
+        const perm = await Notification.requestPermission();
+        if (perm !== 'granted') { gatePushOverlay(perm === 'denied' ? 'bloqueado' : 'pedir'); return; }
+        msg.textContent = 'Activando…';
+        await asegurarSuscripcion();
+        ov.remove(); try { sOk(); } catch (e) {}
+      } catch (e) {
+        // con permiso dado, un fallo de red al registrar NO bloquea: se reintenta en el próximo ingreso
+        if (Notification.permission === 'granted') { ov.remove(); setTimeout(() => gatePush(), 60000); }
+        else msg.textContent = '⚠️ ' + ((e && e.message) || 'No se pudo activar');
+      }
+    };
+  }
+  async function gatePush() {
+    if (!_pushSoportado()) { gatePushOverlay('nosoporta'); return; }
+    if (Notification.permission !== 'granted') { gatePushOverlay(Notification.permission === 'denied' ? 'bloqueado' : 'pedir'); return; }
+    const ov = document.getElementById('push-gate'); if (ov) ov.remove();
+    try { await asegurarSuscripcion(); } catch (e) { /* sin red: se reintenta al volver */ }
+  }
+  window._gatePush = gatePush;
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !window._muelleLogueado) return;
+    pingPresencia(false);
+    gatePush();   // si revocó el permiso, vuelve a bloquear
+  });
+
   const G_SVG = '<svg width="18" height="18" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.5l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.5 5.4 2.5 13.2l7.8 6.1C12.2 13.4 17.6 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4.1 7.1-10.1 7.1-17.5z"/><path fill="#FBBC05" d="M10.3 28.7a14.5 14.5 0 0 1 0-9.4l-7.8-6.1a24 24 0 0 0 0 21.6l7.8-6.1z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7.5-5.8c-2.1 1.4-4.7 2.2-7.7 2.2-6.4 0-11.8-3.9-13.7-9.8l-7.8 6.1C6.5 42.6 14.6 48 24 48z"/></svg>';
 
   // Equipo Único: entrada con Gmail por invitación
@@ -192,6 +275,9 @@
           window._esAdminMuelle = _esAdminMuelle;   // app.js: caja por operador (admin ve todo)
           hideLogin();
           if (typeof origSeleccionar === 'function') origSeleccionar(j.nombre);
+          window._muelleLogueado = true;
+          pingPresencia(true);
+          try { gatePush(); } catch (e) {}
           try { gateHorario(); } catch (e) {}
           if (typeof fetchDashboardData === 'function') fetchDashboardData();
           return;
@@ -204,9 +290,8 @@
       abrirLogin();
       return;
     }
-    if (!sesion) {
-      try { localStorage.removeItem('sot_operador'); } catch (e) {}
-      abrirLogin();
-    }
+    if (sesion) { try { await window.SupaAPI.logout(); } catch (e) {} }   // sesión PIN vieja: no sirve
+    try { localStorage.removeItem('sot_operador'); } catch (e) {}
+    abrirLogin();
   });
 })();

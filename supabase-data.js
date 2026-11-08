@@ -24,7 +24,12 @@
     const ctrl = new AbortController();
     const tid = setTimeout(() => ctrl.abort(), ms || 35000);   // default > server (30s) para que el server gane la carrera en emisión NubeFact; lecturas de arranque usan timeout corto
     try {
-      const r = await fetch(SUPABASE_URL + '/rest/v1/rpc/' + fn, { method: 'POST', headers, body: JSON.stringify(body || {}), signal: ctrl.signal });
+      let r;
+      // Sin red / timeout ≠ rechazo del servidor: se marca e.red para que la app lo deje en el
+      // diario offline y lo reenvíe (antes se tragaba como "error" y el registro se PERDÍA).
+      try { r = await fetch(SUPABASE_URL + '/rest/v1/rpc/' + fn, { method: 'POST', headers, body: JSON.stringify(body || {}), signal: ctrl.signal }); }
+      catch (e) { const er = new Error((e && e.name === 'AbortError') ? 'Tiempo agotado (sin respuesta)' : 'Sin conexión'); er.red = true; throw er; }
+      if (r.status === 502 || r.status === 503 || r.status === 504) { const er = new Error('Servidor no disponible (' + r.status + ')'); er.red = true; throw er; }   // transitorio
       if (!r.ok) { let m = 'Error'; try { m = (await r.json()).message || m; } catch (e) {} throw new Error(m); }
       const txt = await r.text(); return txt ? JSON.parse(txt) : null;
     } finally { clearTimeout(tid); }
@@ -241,8 +246,14 @@
     const h = handlers[action];
     if (!h) return { status: 'error', message: 'Acción desconocida: ' + action };
     try { return ok(await h(payload || {})); }
-    catch (e) { return err(e); }
+    catch (e) { const r = err(e); if (e && e.red) r._red = true; return r; }
   }
 
-  window.SupaAPI = { sb, logout, sesion, estadoApp, getDashboardData, getPersonal, post, facturacionMuelle, listarServiciosFac, consultarDocumento, facturacionConfig, facturacionBootstrap, paqueteFac, guardarClienteFac, buscarContactosFac, listarComprobantesDia, solicitarAnulacion, extraerZarpe, registrarZarpePax, listarZarpePax, marcarZarpePaxFacturado, conciliacionZarpe, balanceTributos, registrarCompra };
+  // ── Vigía del muelle: presencia diaria + Web Push obligatorio ──
+  async function ping() { try { return await rpc('muelle_ping', {}, 8000); } catch (e) { return null; } }
+  async function pushEstado(endpoint) { try { return await rpc('push_estado', { p_endpoint: endpoint }, 8000); } catch (e) { return null; } }
+  async function pushSuscribir(j) {
+    return rpc('push_suscribir', { p: { app: 'muelle', endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 180) } }, 10000);
+  }
+  window.SupaAPI = { sb, ping, pushEstado, pushSuscribir, logout, sesion, estadoApp, getDashboardData, getPersonal, post, facturacionMuelle, listarServiciosFac, consultarDocumento, facturacionConfig, facturacionBootstrap, paqueteFac, guardarClienteFac, buscarContactosFac, listarComprobantesDia, solicitarAnulacion, extraerZarpe, registrarZarpePax, listarZarpePax, marcarZarpePaxFacturado, conciliacionZarpe, balanceTributos, registrarCompra };
 })();
