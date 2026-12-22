@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Manual · Constructor de Recorrido · OperacionesPS</title>
+<style>
+:root{
+  --bg:#0e0608; --bg2:#160a0d; --panel:rgba(30,14,18,.72); --panel2:rgba(46,20,26,.6);
+  --guinda:#7B2030; --guinda-l:#a83447; --guinda-glow:#c9384f; --guinda-d:#4a121c;
+  --oro:#C9A84C; --oro-l:#e6cf7e; --oro-d:#8f7530;
+  --tx:#f3e9dc; --tx-dim:#b79aa0; --tx-mut:#7c6167;
+  --ok:#4caf7d; --danger:#d15a5a; --pax:#5aa0d1; --money:#C9A84C;
+  --stroke:rgba(201,168,76,.16);
+  --spring:cubic-bezier(.34,1.56,.64,1);
+  --ease:cubic-bezier(.4,0,.2,1);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--tx);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  overflow-x:hidden;overscroll-behavior:none;}
+body{min-height:100vh;background:
+  radial-gradient(1200px 700px at 80% -10%, rgba(123,32,48,.28), transparent 60%),
+  radial-gradient(900px 600px at 5% 110%, rgba(201,168,76,.10), transparent 55%),
+  var(--bg);}
+::-webkit-scrollbar{width:9px;height:9px}
+::-webkit-scrollbar-thumb{background:rgba(201,168,76,.22);border-radius:9px}
+::-webkit-scrollbar-track{background:transparent}
+.wrap{max-width:1440px;margin:0 auto;padding:14px 14px 40px;}
+
+/* ---------- HEADER ---------- */
+.hdr{display:flex;align-items:center;gap:12px;flex-wrap:wrap;
+  padding:14px 16px;border-radius:20px;margin-bottom:14px;position:relative;overflow:hidden;
+  background:linear-gradient(135deg,rgba(123,32,48,.34),rgba(20,10,13,.5));
+  border:1px solid var(--stroke);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  box-shadow:0 18px 50px -20px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.05);}
+.hdr::after{content:"";position:absolute;inset:0;background:
+  linear-gradient(90deg,transparent,rgba(201,168,76,.06),transparent);
+  transform:translateX(-100%);animation:sheen 6s var(--ease) infinite;}
+@keyframes sheen{0%,60%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+.logo{width:44px;height:44px;border-radius:13px;flex:0 0 auto;display:grid;place-items:center;
+  background:radial-gradient(circle at 30% 25%,var(--guinda-l),var(--guinda-d));
+  box-shadow:0 6px 18px -4px rgba(123,32,48,.7), inset 0 1px 0 rgba(255,255,255,.2);}
+.logo svg{width:26px;height:26px}
+.htxt h1{margin:0;font-size:18px;font-weight:800;letter-spacing:.2px;
+  background:linear-gradient(90deg,var(--oro-l),var(--oro));-webkit-background-clip:text;background-clip:text;color:transparent;}
+.htxt p{margin:2px 0 0;font-size:11.5px;color:var(--tx-dim);letter-spacing:.2px}
+.hspacer{flex:1 1 auto}
+.tglwrap{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--tx-dim);cursor:pointer;user-select:none}
+.tgl{width:44px;height:25px;border-radius:20px;background:rgba(255,255,255,.08);position:relative;
+  transition:background .3s var(--ease);border:1px solid var(--stroke);flex:0 0 auto}
+.tgl::after{content:"";position:absolute;top:2px;left:2px;width:19px;height:19px;border-radius:50%;
+  background:var(--tx-dim);transition:.32s var(--spring)}
+.tgl.on{background:linear-gradient(90deg,var(--oro-d),var(--oro))}
+.tgl.on::after{transform:translateX(19px);background:#1a0d10}
+
+/* ---------- BREADCRUMB (miga de pan) ---------- */
+.crumbbar{display:flex;align-items:center;gap:8px;padding:11px 14px;border-radius:16px;margin-bottom:12px;
+  background:linear-gradient(135deg,rgba(123,32,48,.24),rgba(20,10,13,.5));border:1px solid var(--stroke);
+  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);min-height:52px;overflow:hidden;position:relative}
+.crumbs{display:flex;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none;flex:1 1 auto;padding:2px}
+.crumbs::-webkit-scrollbar{display:none}
+.crumb{flex:0 0 auto;display:flex;align-items:center;gap:5px;padding:6px 11px;border-radius:11px;font-size:12px;font-weight:700;
+  cursor:pointer;color:var(--tx-dim);background:var(--panel2);border:1px solid var(--stroke);white-space:nowrap;
+  transition:transform .25s var(--spring),background .3s var(--ease),color .3s var(--ease);animation:crumbin .45s var(--spring)}
+@keyframes crumbin{from{opacity:0;transform:translateX(-14px) scale(.85)}to{opacity:1;transform:none}}
+.crumb:active{transform:scale(.9)}
+.crumb.cur{color:#1a0d10;background:linear-gradient(135deg,var(--oro-l),var(--oro));border-color:transparent;
+  box-shadow:0 6px 16px -6px rgba(201,168,76,.6)}
+.crumb .cdot{width:8px;height:8px;border-radius:3px;flex:0 0 auto;box-shadow:0 0 7px -1px currentColor}
+.csep{flex:0 0 auto;color:var(--oro-d);font-weight:900;font-size:13px;opacity:.7}
+.crumbHint{font-size:11.5px;color:var(--tx-mut);font-weight:600;padding:0 4px}
+.crumbActs{display:flex;gap:6px;flex:0 0 auto}
+
+/* ---------- LAYOUT ---------- */
+.stage{display:grid;grid-template-columns:1fr;gap:14px}
+@media(min-width:920px){.stage{grid-template-columns:1.35fr 1fr}}
+
+.card{border-radius:20px;background:var(--panel);border:1px solid var(--stroke);
+  backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  box-shadow:0 20px 55px -26px rgba(0,0,0,.8), inset 0 1px 0 rgba(255,255,255,.04);position:relative;overflow:hidden}
+
+/* ---------- BUILDER CANVAS ---------- */
+.buildcard{padding:10px}
+.bhead{display:flex;align-items:center;gap:10px;padding:6px 8px 8px;flex-wrap:wrap}
+.bhead .mt{font-size:13px;font-weight:700;color:var(--oro-l)}
+.bhead .mh{font-size:11px;color:var(--tx-mut)}
+.bhead .simbtn{margin-left:auto;display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.btn{padding:8px 13px;border-radius:12px;font-size:12px;font-weight:700;cursor:pointer;border:1px solid var(--stroke);
+  background:var(--panel2);color:var(--tx-dim);transition:transform .2s var(--spring),background .25s,color .25s;user-select:none;white-space:nowrap}
+.btn:active{transform:scale(.93)}
+.btn.play{background:linear-gradient(135deg,var(--guinda-l),var(--guinda));color:#fff;border-color:transparent;
+  box-shadow:0 8px 22px -8px rgba(200,56,79,.7)}
+.btn.gh{background:transparent}
+.btn.on{background:linear-gradient(135deg,var(--oro-l),var(--oro));color:#1a0d10}
+
+.svgbox{width:100%;border-radius:14px;overflow:hidden;background:
+  radial-gradient(700px 500px at 50% 0%,rgba(123,32,48,.14),transparent 65%),
+  linear-gradient(180deg,rgba(10,5,7,.5),rgba(18,9,12,.3));
+  border:1px solid rgba(201,168,76,.08);touch-action:manipulation;min-height:120px}
+svg{display:block;width:100%;height:auto}
+
+/* nodes on canvas */
+.gnode{transition:opacity .45s var(--ease)}
+.gnode .nbg{transition:transform .45s var(--spring),filter .4s var(--ease),stroke .3s,fill .3s}
+.gnode.done .nbg{filter:drop-shadow(0 0 8px currentColor) brightness(1.05)}
+.gnode.cur .nbg{filter:drop-shadow(0 0 13px currentColor) brightness(1.2)}
+.gnode.opt{cursor:pointer}
+.gnode.opt .nbg{stroke-dasharray:5 4;animation:optpulse 1.7s var(--ease) infinite}
+@keyframes optpulse{0%,100%{filter:drop-shadow(0 0 3px currentColor)}50%{filter:drop-shadow(0 0 12px currentColor) brightness(1.15)}}
+.gnode.opt:hover .nbg{filter:drop-shadow(0 0 12px currentColor) brightness(1.2)}
+.gnode.faint{opacity:.12;pointer-events:none}
+.gnode text{pointer-events:none;font-family:inherit;font-weight:700}
+.gnlabel{font-size:11px;fill:var(--tx)}
+.gnsub{font-size:8px;fill:var(--tx-dim);font-weight:600}
+.optbadge{font-size:8px;fill:#1a0d10;font-weight:800}
+
+.gedge{fill:none;stroke:rgba(201,168,76,.10);stroke-width:1.6;transition:stroke .4s,opacity .4s;opacity:0}
+.gedge.done{stroke:var(--oro);stroke-width:2.6;opacity:1;filter:drop-shadow(0 0 4px rgba(201,168,76,.45))}
+.gedge.opt{stroke:rgba(201,168,76,.3);stroke-width:1.8;opacity:1;stroke-dasharray:6 5}
+.travel{fill:none;stroke:var(--oro-l);stroke-width:3.4;stroke-linecap:round;
+  stroke-dasharray:22 400;filter:drop-shadow(0 0 7px var(--oro));opacity:0}
+.travel.run{opacity:1;animation:travel 1s linear infinite}
+@keyframes travel{from{stroke-dashoffset:422}to{stroke-dashoffset:0}}
+.pulse{opacity:0}
+.pulse.on{opacity:1;animation:pring 1.7s var(--ease) infinite}
+@keyframes pring{0%{r:24;opacity:.5}100%{r:52;opacity:0}}
+
+.canvHint{padding:9px 12px 4px;font-size:11px;color:var(--tx-mut);text-align:center;line-height:1.5}
+.canvHint b{color:var(--oro-l)}
+
+/* ---------- ORIGIN CHOOSER ---------- */
+.chooser{animation:fadeup .5s var(--spring)}
+.chooseTop{text-align:center;padding:8px 12px 16px}
+.chooseTop .big{font-size:34px;filter:drop-shadow(0 4px 14px rgba(201,168,76,.4));margin-bottom:6px}
+.chooseTop h2{margin:0 0 4px;font-size:18px;background:linear-gradient(90deg,var(--oro-l),var(--oro));
+  -webkit-background-clip:text;background-clip:text;color:transparent;font-weight:800}
+.chooseTop p{margin:0;font-size:12.5px;color:var(--tx-dim);line-height:1.5}
+.origins{display:grid;grid-template-columns:1fr;gap:12px;padding:2px 6px 8px}
+@media(min-width:560px){.origins{grid-template-columns:1fr 1fr 1fr}}
+.ocard{position:relative;padding:18px 16px;border-radius:18px;cursor:pointer;overflow:hidden;
+  background:linear-gradient(150deg,rgba(46,20,26,.8),rgba(20,10,13,.65));border:1px solid var(--stroke);
+  transition:transform .3s var(--spring),border-color .3s,box-shadow .3s;text-align:center}
+.ocard::after{content:"";position:absolute;inset:0;background:
+  linear-gradient(120deg,transparent 40%,rgba(201,168,76,.09),transparent 60%);
+  transform:translateX(-120%);transition:transform .7s var(--ease)}
+.ocard:hover{transform:translateY(-4px);border-color:rgba(201,168,76,.4);
+  box-shadow:0 22px 44px -20px rgba(0,0,0,.8),0 0 24px -12px var(--oclr)}
+.ocard:hover::after{transform:translateX(120%)}
+.ocard:active{transform:scale(.96)}
+.oicon{width:56px;height:56px;margin:0 auto 11px;border-radius:16px;display:grid;place-items:center;font-size:27px;
+  background:radial-gradient(circle at 32% 26%,var(--oclr),rgba(20,10,13,.4));
+  box-shadow:0 8px 20px -8px var(--oclr), inset 0 1px 0 rgba(255,255,255,.15)}
+.ocard h3{margin:0 0 5px;font-size:15.5px;font-weight:800;color:var(--tx)}
+.ocard .osub{font-size:11px;color:var(--oro-l);font-weight:700;text-transform:uppercase;letter-spacing:.8px;margin-bottom:8px}
+.ocard .odesc{font-size:11.8px;color:var(--tx-dim);line-height:1.55}
+.ocard .otags{margin-top:11px;display:flex;flex-wrap:wrap;gap:5px;justify-content:center}
+.otag{font-size:9.5px;font-weight:700;padding:3px 8px;border-radius:8px;background:rgba(255,255,255,.05);
+  border:1px solid var(--stroke);color:var(--tx-dim)}
+
+/* ---------- NODE PANEL ---------- */
+.panel{padding:16px 16px 20px;min-height:360px;display:flex;flex-direction:column}
+.pempty{margin:auto;text-align:center;color:var(--tx-mut);font-size:13px;line-height:1.7;padding:20px}
+.pempty .big{font-size:40px;margin-bottom:8px;filter:drop-shadow(0 4px 14px rgba(201,168,76,.4))}
+.ptop{display:flex;align-items:center;gap:11px;margin-bottom:13px}
+.pchip{width:16px;height:16px;border-radius:6px;flex:0 0 auto;box-shadow:0 0 12px -1px currentColor}
+.ptitle{font-size:17px;font-weight:800;letter-spacing:.2px}
+.pkind{font-size:10.5px;color:var(--tx-mut);font-weight:700;text-transform:uppercase;letter-spacing:1px}
+.pcontent{animation:fadeup .5s var(--spring)}
+@keyframes fadeup{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.psec{margin-bottom:14px}
+.psec h4{margin:0 0 7px;font-size:11px;font-weight:800;color:var(--oro);letter-spacing:.6px;text-transform:uppercase;
+  display:flex;align-items:center;gap:6px}
+.psec p{margin:0;font-size:13.5px;line-height:1.62;color:var(--tx-dim)}
+.badge{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:10px;font-size:11.5px;font-weight:700;
+  margin:3px 5px 3px 0;background:var(--panel2);border:1px solid var(--stroke)}
+.badge.money{color:var(--money);border-color:rgba(201,168,76,.3)}
+.badge.pax{color:var(--pax);border-color:rgba(90,160,209,.3)}
+.badge.pay{color:var(--danger)}
+.badge.caja{color:var(--oro-l)}
+.badge.bal{color:var(--guinda-l)}
+
+/* NEXT chips (¿qué sigue?) */
+.nexthd{display:flex;align-items:center;gap:7px;margin:2px 0 9px;font-size:11px;font-weight:800;color:var(--oro);
+  letter-spacing:.6px;text-transform:uppercase}
+.nextwrap{display:flex;flex-direction:column;gap:9px}
+.nchip{display:flex;align-items:center;gap:11px;padding:12px 13px;border-radius:14px;cursor:pointer;
+  background:linear-gradient(120deg,rgba(46,20,26,.7),rgba(20,10,13,.5));border:1px solid var(--stroke);
+  transition:transform .25s var(--spring),border-color .3s,background .3s;animation:fadeup .4s var(--spring) backwards}
+.nchip:hover{border-color:rgba(201,168,76,.45);transform:translateX(3px)}
+.nchip:active{transform:scale(.97)}
+.nchip .nc-ic{width:34px;height:34px;flex:0 0 auto;border-radius:11px;display:grid;place-items:center;font-size:16px;
+  background:radial-gradient(circle at 32% 26%,var(--ncc),rgba(20,10,13,.35));box-shadow:0 4px 12px -5px var(--ncc)}
+.nchip .nc-tx{flex:1 1 auto;min-width:0}
+.nchip .nc-tx b{display:block;font-size:13.5px;color:var(--tx);font-weight:800}
+.nchip .nc-tx span{display:block;font-size:11px;color:var(--tx-dim);margin-top:2px;line-height:1.35}
+.nchip .nc-go{flex:0 0 auto;color:var(--oro);font-weight:900;font-size:16px;transition:transform .25s var(--spring)}
+.nchip:hover .nc-go{transform:translateX(3px)}
+.terminal{text-align:center;padding:16px 14px;border-radius:14px;background:rgba(76,175,125,.09);
+  border:1px solid rgba(76,175,125,.25);animation:fadeup .5s var(--spring)}
+.terminal .tk{font-size:26px;margin-bottom:6px}
+.terminal b{color:var(--ok);font-size:13.5px}
+.terminal p{margin:6px 0 0;font-size:12px;color:var(--tx-dim)}
+
+.rpc{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:10.5px;color:var(--oro-l);
+  background:rgba(201,168,76,.09);padding:2px 7px;border-radius:7px;border:1px solid rgba(201,168,76,.16);
+  display:inline-block;margin:2px 3px 2px 0;line-height:1.7}
+.admin-only{display:none}
+body.admin .admin-only{display:block}
+
+.foot{text-align:center;font-size:10.5px;color:var(--tx-mut);margin-top:18px;line-height:1.6}
+.foot b{color:var(--tx-dim)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- HEADER -->
+  <div class="hdr">
+    <div class="logo">
+      <svg viewBox="0 0 24 24" fill="none"><path d="M3 17c1.5 1 3 1 4.5 0S10.5 16 12 17s3 1 4.5 0S19.5 16 21 17" stroke="#f3e9dc" stroke-width="2" stroke-linecap="round"/><path d="M5 14l1-7 6 3 6-3 1 7" stroke="#C9A84C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="rgba(201,168,76,.15)"/></svg>
+    </div>
+    <div class="htxt">
+      <h1>Constructor de Recorrido</h1>
+      <p>Manual interactivo · OperacionesPS · Paracas</p>
+    </div>
+    <div class="hspacer"></div>
+    <div class="tglwrap" id="adminTgl">
+      <span>Modo admin</span><div class="tgl" id="tglEl"></div>
+    </div>
+  </div>
+
+  <!-- BREADCRUMB -->
+  <div class="crumbbar">
+    <div class="crumbs" id="crumbs"></div>
+    <div class="crumbHint" id="crumbHint">Elige un origen para empezar</div>
+    <div class="crumbActs">
+      <div class="btn gh" id="btnBack" style="display:none">‹ Atrás</div>
+      <div class="btn gh" id="btnRestart" style="display:none">↺ Reiniciar</div>
+    </div>
+  </div>
+
+  <div class="stage">
+
+    <!-- LEFT: builder canvas -->
+    <div class="card buildcard">
+      <div class="bhead">
+        <div>
+          <div class="mt" id="bhTitle">Punto de partida</div>
+          <div class="mh" id="bhSub">Todo empieza por dónde se registra el movimiento</div>
+        </div>
+        <div class="simbtn">
+          <div class="btn play" id="btnDemo">▶ Recorrido ejemplo</div>
+        </div>
+      </div>
+      <div class="svgbox" id="svgbox"></div>
+      <div class="canvHint" id="canvHint">Solo se encienden los pasos <b>válidos</b> según tu origen y camino.</div>
+    </div>
+
+    <!-- RIGHT: origin chooser OR node panel -->
+    <div class="card panel" id="rightCard">
+      <!-- chooser -->
+      <div class="chooser" id="chooser">
+        <div class="chooseTop">
+          <div class="big">🚩</div>
+          <h2>¿Dónde se registra?</h2>
+          <p>El origen decide qué caminos se abren. Elige uno<br>y armaremos el recorrido paso a paso.</p>
+        </div>
+        <div class="origins" id="origins"></div>
+      </div>
+      <!-- node panel -->
+      <div id="pbody" style="display:none"></div>
+    </div>
+
+  </div>
+
+  <div class="foot">
+    OperacionesPS · Manual estático (sin datos en vivo) · Guinda &amp; Oro<br>
+    Activa <b>Modo admin</b> para ver nombres de RPC y columnas.
+  </div>
+</div>
+
+<script>
+"use strict";
+/* ============== WEBAUDIO (tap / confirm) ============== */
+const Snd=(()=>{
+  let ctx=null; const rm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function ac(){ if(!ctx){ try{ctx=new (window.AudioContext||window.webkitAudioContext)();}catch(e){} } return ctx; }
+  function beep(f,d,g,type){ if(rm) return; const c=ac(); if(!c) return;
+    const o=c.createOscillator(),v=c.createGain();
+    o.type=type||'sine'; o.frequency.value=f;
+    v.gain.setValueAtTime(0,c.currentTime);
+    v.gain.linearRampToValueAtTime(g,c.currentTime+.008);
+    v.gain.exponentialRampToValueAtTime(.0001,c.currentTime+d);
+    o.connect(v).connect(c.destination); o.start(); o.stop(c.currentTime+d+.02);
+  }
+  return {
+    tap(){ beep(680,.06,.05,'triangle'); },
+    hover(){ beep(880,.03,.016,'sine'); },
+    open(){ beep(523,.09,.055,'sine'); setTimeout(()=>beep(784,.12,.045,'sine'),70); },
+    step(){ beep(660,.07,.05,'triangle'); setTimeout(()=>beep(990,.10,.04,'sine'),55); },
+    back(){ beep(440,.07,.04,'sine'); },
+    resume(){ const c=ac(); if(c&&c.state==='suspended') c.resume(); }
+  };
+})();
+function haptic(ms){ try{ if(navigator.vibrate) navigator.vibrate(ms||8);}catch(e){} }
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ============== COLORS ============== */
+const C={ oro:'#C9A84C', oroL:'#e6cf7e', guinda:'#a83447', guindaD:'#7B2030',
+  comis:'#c88a3a', pax:'#5aa0d1', trans:'#8f5ad1', estado:'#4caf7d', danger:'#d15a5a', entry:'#c9738a' };
+
+/* ============== ORIGINS ============== */
+const ORIGINS=[
+  {id:'crm', icon:'🧾', name:'CRM', sub:'Sala de espera', clr:C.entry,
+    desc:'Registro ANTICIPADO. Cae como reserva en la sala de espera; luego se asigna a un bote.',
+    tags:['A futuro','4 tipos','Reserva']},
+  {id:'muelle', icon:'⛵', name:'Muelle', sub:'Operador · en vivo', clr:C.oro,
+    desc:'El pax YA está aquí. Embarque directo a un bote abierto, elige la modalidad.',
+    tags:['En vivo','Embarcado directo']},
+  {id:'panel', icon:'🖥️', name:'Panel', sub:'Admin', clr:C.guinda,
+    desc:'El admin cierra casos: cualquier paso, retroactivo, pases directos y hasta el paso final.',
+    tags:['Retroactivo','Pase directo','Atajo']},
+];
+
+/* ============== NODE LIBRARY ============== */
+/* kind label + chip color + note (operator) + admin rpc + effects badges */
+const N={
+  crm:{label:'CRM',sub:'sala de espera',kind:'Origen',chip:C.entry,icon:'🧾',
+    note:'Registras ventas a futuro / turnos posteriores. Queda en Sala de Espera hasta asignarlo a un bote.',
+    rpc:['crear_reserva'],eff:[]},
+  muelle:{label:'Muelle',sub:'operador en vivo',kind:'Origen',chip:C.oro,icon:'⛵',
+    note:'Registro EN VIVO: el pax ya está en el muelle. Embarque directo a un bote abierto.',
+    rpc:['registrar_movimiento'],eff:[]},
+  panel:{label:'Panel',sub:'admin',kind:'Origen',chip:C.guinda,icon:'🖥️',
+    note:'El admin cierra casos: cualquier paso, sin límite de fecha (retroactivo), pases directos y el paso FINAL (ej. Comprar) editando monto y quién dio/debe. BOTÓN "AGREGAR MOVIMIENTO" (PS) se decide por AFORO, no por estado (igual que OPS): aparece si la op NO está Cancelada/Anulada y hay cupos (pax_total < capacidad); para el admin aparece aunque la op esté Cerrada (retroactivo), con "· N cupos" y "· retroactivo". Si el bote está lleno → "🚫 Bote lleno (x/y)". get_lanchas_dia proyecta capacidad (de embarcaciones). Bug corregido PS v1.61.0: antes se ocultaba con estado===Abierta/En_Viaje → como todas las ops de prod están Cerradas, desaparecía en todas aunque hubiera cupos.',
+    rpc:['registrar_pase_directo'],eff:[]},
+
+  libre:{label:'Libre',sub:'te PAGA',kind:'Tipo · modalidad',chip:C.oro,icon:'🧍',
+    note:'Familia/pasajero suelto (walk-in público). Pide APELLIDO (texto libre) + precio. Él te PAGA en caja. SE REGISTRA COMO VARIOS: id_contacto=CON-00 (el contacto público único) + nombre_contacto="VARIOS:APELLIDO" (mayúsculas, trim, 1 espacio; "VARIOS" si no hay apellido) — idéntico en PS y OPS. Así el walk-in queda ligado al contacto Varios y aparece íntegro en reportes. Bug corregido PS v1.60.0: antes PS Libre guardaba id_contacto vacío + nombre crudo → no aparecía como Varios. El pill se llama "Libre" (valor interno puede ser Directo legado, se muestra "Libre").',
+    rpc:['id_contacto = CON-00','nombre = VARIOS:apellido'],eff:[{t:'Te PAGA S/',k:'money'}]},
+  agencia:{label:'Agencia',sub:'te DEBE S/',kind:'Tipo · modalidad',chip:C.guinda,icon:'🏢',
+    note:'Una agencia te contrata pax. Precio ESPECIAL (su tarifa × pax). Te queda DEBIENDO → cuenta corriente S/. CATÁLOGO DE CONTACTOS (admin): un mismo nombre puede ser VARIOS tipos a la vez (ej. Almora = Agencia S/25 + Aliado S/0) → se guarda como VARIAS FILAS, una por tipo (contacto multi-tipo = varios registros, NO una fila con varios tipos). El modal de "Nuevo contacto" (PS) crea todas de una con checkboxes + precio por tipo (Aliado siempre S/0; Libre es único y no se crea aquí). IDEMPOTENTE: solo una fila por (nombre+tipo) — índice único uq_contactos_nombre_tipo + RPC admin_crear_contacto(_multi) → reintentar NO duplica. NORMALIZACIÓN: el nombre se guarda MAYÚSCULAS, sin espacios extremos y con 1 espacio interno (SIX PASANGER), y es case/space-insensitive en TODO el sistema (contactos + movimientos, vía triggers) → nunca dos reportes por el mismo nombre. REFLEJO: alta de contacto aparece al instante en el picker de la lancha (PS: fuente única catalogosCache.contactos reactiva; OPS/muelle: Realtime en tabla contactos). CARD POR NOMBRE (PS Catálogo): 1 card por nombre con un chip por cada tipo (LEVO = 1 card con chips Agencia/Comisionado/Aliado). Al click se EDITA por grupo con los mismos checkboxes que al crear (marca/desmarca tipos). QUITAR un tipo pide confirmación y el backend (admin_guardar_contacto_grupo) lo BLOQUEA si ese tipo tiene ≥1 registro en movimientos o pagos (no se pueden alterar los reportes) — solo borra si está en cero uso. VARIOS (CON-00, el "Libre" público/los de a pie) es ÚNICO: card fijo y resaltado arriba, su tipo NO se agrega ni quita → al click solo se edita su precio; aparece fijo+resaltado al inicio de todos los pickers de PS (contacto de movimiento + origen de pase) aunque busques otro nombre, para escoger walk-ins rápido. No tiene chip de filtro (siempre visible).',
+    rpc:['contacto_id = agencia','admin_crear_contacto_multi','uq_contactos_nombre_tipo','_norm_disp/_norm_nom'],eff:[{t:'Te DEBE S/',k:'money'}]},
+  comis:{label:'Comisionado',sub:'le pagas comisión',kind:'Tipo · modalidad',chip:C.comis,icon:'🤝',
+    note:'Te trae pax y le pagas COMISIÓN (precio cobrado − su tarifa). Se guarda como adicional.',
+    rpc:['contacto_id = comisionado','adicionales (jsonb)'],eff:[{t:'Comisión (egreso)',k:'pay'}]},
+  pasein:{label:'Aliado · PaseIn',sub:'te DEBE PAX',kind:'Tipo · Aliado',chip:C.pax,icon:'↙️',
+    note:'Un aliado te PASA sus pax (trueque, sin cobro). Ahora te DEBEN pax. AL REGISTRAR (form de movimiento, PS y OPS): el pill se llama "Aliado" (valor interno Aliado(PaseIn)); NO pide monto/precio — solo el aliado que lo trae + PAX (campo de monto oculto, nota "los pases se cuentan en pasajeros — sin monto"). Igual que el operador en OPS (confirmarVentaDirecta: fuerza precio 0 para Aliado). Validaciones alineadas OPS: Aliado→"Elige el aliado que trae los pax."/"Cantidad de pasajeros inválida."; Agencia/Comisionado→"Selecciona el contacto."/"Ingresa el precio cobrado."; Libre→precio obligatorio. Bug corregido PS v1.59.0: el pill mostraba "Aliado(PaseIn)" y confundía (el admin elegía otro tipo que sí pedía monto).',
+    rpc:['tipo Aliado(PaseIn)','contacto_id = aliado'],eff:[{t:'Te DEBE PAX',k:'pax'}]},
+  paseout:{label:'Aliado · PaseOut',sub:'le DEBES PAX',kind:'Tipo · Aliado',chip:C.pax,icon:'↗️',
+    note:'TÚ le pasas pax a un aliado (subestado de Aliado). Le DEBES pax. A un ALIADO NO se le cobra: el pase entre aliados es TRUEQUE en PAX (monto = 0) → no aparece botón Cobrar. Lo cobrable de un pase es siempre el ORIGEN (quien te dio los pax), no el aliado destino.',
+    rpc:['contacto_pase_id = aliado'],eff:[{t:'Le DEBES PAX',k:'pax'}]},
+
+  reserva:{label:'Sala de espera',sub:'reserva pendiente',kind:'Estado',chip:C.trans,icon:'⏳',
+    note:'Espera hasta embarcar: ASIGNAR a un bote (valida aforo) → Embarcado. O convertir en pase directo.',
+    rpc:['asignar_reserva','pase_desde_reserva'],eff:[]},
+  embarcado:{label:'Embarcado',sub:'cuenta aforo',kind:'Estado',chip:C.estado,icon:'🚤',
+    note:'Está en el bote, CUENTA en el aforo. Desde aquí: Cobrar · Editar · Derivar · Cancelar.',
+    rpc:['estado = Embarcado'],eff:[]},
+  pasado:{label:'Pasado',sub:'fuera del aforo',kind:'Estado',chip:C.estado,icon:'🌊',
+    note:'Derivado a un aliado o ya zarpó: sale del aforo. Sigue en Balance Aliados hasta saldarse.',
+    rpc:['estado = Pasado'],eff:[]},
+  cancelado:{label:'Cancelado',sub:'no cuenta',kind:'Estado',chip:C.danger,icon:'✖️',
+    note:'Marca el movimiento como Cancelado. Sale del aforo y de balances. Queda como registro histórico.',
+    rpc:['estado = Cancelado'],eff:[]},
+
+  cobrar:{label:'Cobrar',sub:'registra pago',kind:'Acción',chip:C.oro,icon:'💵',
+    note:'Registras el pago (Efectivo/Yape). Baja lo que te deben. Caja categoría "Cobro" ligada al movimiento. En un PASE el cobro va al ORIGEN (quien te dio los pax), NUNCA al aliado destino. Monto a cobrar = monto + adicionales (Agencia: precio_defecto × pax; Libre/Comisionado: lo fijado al registrar). A un ALIADO no se le cobra (trueque en PAX, monto 0 → sin botón Cobrar). Admin: el backend calcula el cargo del origen automáticamente (RPC pase_desde_reserva / registrar_pase_directo / helper _cargo_origen). QUIÉN ME PAGÓ Y QUIÉN NO: el estado de cobro del pase (cobrado / por cobrar / parcial) se resuelve SIEMPRE por la caja ligada al movimiento (caja_operador.movimiento_id = id del pase). En el Muelle (OPS) sale del feed global de caja del día; en el Panel (PS) cada pase suelto trae su propio _caja embebido (get_lanchas_dia → pases_sueltos._caja) — si ese _caja faltara o se vaciara en el front, PS mostraría "cobro 0" aunque el pago exista (bug corregido: get_lanchas_dia proyecta _caja + PS conserva m._caja). COBRO POR EL ADMIN (PS) = igual que el operador en OPS: el botón Cobrar del pase/movimiento precarga monto + adicionales (montoTotalMov, = el "TOTAL A COBRAR" que muestra el modal) y registra en caja_operador categoría Cobro ligado por movimiento_id (RPC registrar_transaccion / registrar_pago con p_mov). Pago parcial → precarga el pendiente (total − pagado). Así la deuda del día (v_balance_agencias.te_debe = facturado − cobrado, facturado = monto + adicionales de la agencia origen) baja exactamente lo cobrado. Bug corregido en PS: openPagoModalPase/openPagoModal precargaban solo monto_total (sin adicionales) → cobraba de menos.',
+    rpc:['registrar_transaccion','movimiento_id'],eff:[{t:'Caja · Cobro',k:'caja'}]},
+  adicionales:{label:'Adicionales',sub:'extras del catálogo',kind:'Acción · dinero',chip:C.oro,icon:'➕',
+    note:'Agregas EXTRAS del catálogo de impuestos (Muelle, Local, Adulto, Niño, Full). Son montos NUMÉRICOS que se SUMAN al cobro: el total a cobrar = monto + adicionales. Cada extra es un toggle con cantidad; el total se calcula solo. Se pueden poner a CUALQUIER movimiento/pase COBRABLE (Libre, Agencia, Comisionado, PaseOut) — a un aliado (PaseIn) no. Funciona AUNQUE la operación esté CERRADA: así se corrigen olvidos sin reabrir. Se guardan en el campo adicionales del movimiento. DEUDA + EXTRAS (blindado): lo que te deben = monto + adicionales, pero la suma SOLO jala los MONTOS numéricos del JSON (número o string numérica); cualquier texto (ej. una nota) se IGNORA y nunca revienta el balance de agencias. Un único helper _adic_sum() blindado alimenta v_balance_agencias y get_lanchas_dia (OPS + PS) → jamás guardes una nota como valor de adicionales; si necesitas comentario, va en su propia columna, no aquí. ADMIN (PS) = igual que el operador en OPS: el botón "Extras/Adicionales" está en el detalle de CUALQUIER movimiento dentro de la lancha (click en el PAX del manifiesto) y en el detalle del PASE; abre el catálogo de extras (tabla impuestos) con cantidades, guarda por RPC actualizar_adicionales (jsonb numérico). Los extras se cobran al ORIGEN (suben el total del cobro). El catálogo de extras se toma de la fuente única precargada (catalogosCache.impuestos) → si estuviera vacío el modal precarga solo; antes ViewLanchas usaba un ref perezoso propio que podía quedar vacío ("no puedo poner adicionales") = bug corregido (v1.58.0), mismo patrón que el de contactos.',
+    rpc:['actualizar_adicionales','adicionales (jsonb numérico: {"muelle":10})'],eff:[{t:'Sube el total a cobrar',k:'money'},{t:'Caja · Cobro',k:'caja'}]},
+  editar:{label:'Editar',sub:'cambia datos',kind:'Acción',chip:C.trans,icon:'✏️',
+    note:'Cambias tipo/contacto/pax/monto → queda "Embarcado (Editado)". Sigue contando en aforo.',
+    rpc:['editar_movimiento'],eff:[]},
+  derivar:{label:'Derivar',sub:'pasar a aliado',kind:'Acción',chip:C.trans,icon:'🔄',
+    note:'Le pasas los pax a un ALIADO → se vuelve PaseOut y sale del aforo (Pasado).',
+    rpc:['derivar_pase'],eff:[{t:'Le DEBES PAX',k:'pax'}]},
+  anular:{label:'Anular pase',sub:'vuelve a bote',kind:'Acción',chip:C.trans,icon:'↩️',
+    note:'Un PaseOut vuelve a un bote (reasignas los pax). Deshace la derivación.',
+    rpc:['anular_pase'],eff:[]},
+  comprar:{label:'Comprar',sub:'espacio a agencia',kind:'Acción',chip:C.trans,icon:'🛒',
+    note:'Si el aliado NO cumple, le COMPRAS espacio a una AGENCIA (solo agencias venden). Le debes S/. Conserva el rastro del aliado. El admin puede hacerlo directo.',
+    rpc:['convertir_pase_compra','agencia_comprada_id'],eff:[{t:'Le debes S/',k:'pay'}]},
+  cancelar:{label:'Cancelar',sub:'sale del aforo',kind:'Acción',chip:C.danger,icon:'🗑️',
+    note:'Marca el movimiento como Cancelado. Sale del aforo y de balances.',
+    rpc:['eliminar_movimiento'],eff:[]},
+  pagoAge:{label:'Pago Agencia',sub:'le pagas S/',kind:'Acción · dinero',chip:C.oro,icon:'🏢',
+    note:'Pagas a la agencia que te vendió espacio. Baja el "le_debo" del Balance Agencias.',
+    rpc:['registrar_transaccion','categoría Pago Agencia'],eff:[{t:'Caja · Pago Agencia',k:'caja'}]},
+
+  balAli:{label:'Balance Aliados',sub:'en PAX',kind:'Reporte',chip:C.pax,icon:'🤝',
+    note:'Cuánto pax te deben/les debes (PaseIn − PaseOut). El PaseOut resuelto por compra no cuenta.',
+    rpc:['get_balance_aliados'],eff:[{t:'PAX',k:'pax'}]},
+  balAge:{label:'Balance Agencias',sub:'en S/',kind:'Reporte',chip:C.guinda,icon:'📒',
+    note:'Cuenta corriente: te_debe (facturado−cobrado) y le_debo (comprado−pagado).',
+    rpc:['get_balance_agencias'],eff:[{t:'S/',k:'bal'}]},
+  caja:{label:'Caja',sub:'S/ del día',kind:'Reporte',chip:C.oro,icon:'🧾',
+    note:'El feed de caja del operador y el Dashboard del día. Cada cobro/pago ligado al movimiento cae aquí.',
+    rpc:['caja_operador'],eff:[{t:'S/',k:'caja'}]},
+};
+
+/* ============== CONTEXTUAL GRAPH ============== */
+/* transitions(state, origin) -> array of {to, label, desc, icon, clr} options
+   The graph is CONTEXTUAL: next valid steps depend on current node AND origin. */
+const TYPE_MENU=(origin)=>{
+  const base=[
+    {to:'libre',   label:'Libre',            desc:'Pasajero/familia suelto, te paga',        icon:'🧍', clr:C.oro},
+    {to:'agencia', label:'Agencia',          desc:'Una agencia te contrata, te debe S/',     icon:'🏢', clr:C.guinda},
+    {to:'comis',   label:'Comisionado',      desc:'Te trae pax, le pagas comisión',          icon:'🤝', clr:C.comis},
+    {to:'pasein',  label:'Aliado (PaseIn)',  desc:'Un aliado te pasa pax, te deben PAX',      icon:'↙️', clr:C.pax},
+  ];
+  if(origin==='panel'){
+    base.push({to:'paseout', label:'Pase directo (PaseOut)', desc:'Tú le pasas pax a un aliado', icon:'↗️', clr:C.pax});
+    base.push({to:'comprar', label:'Atajo: Comprar', desc:'Admin salta al paso final, editando monto', icon:'🛒', clr:C.trans});
+  }
+  return base;
+};
+
+/* after choosing a TYPE, where does it land — depends on origin */
+function afterType(typeId, origin){
+  if(typeId==='pasein'){
+    // aliado te da PAX -> embarcado (te deben pax)
+    return [{to:'embarcado', label:'Embarcar', desc:'Sube al bote, cuenta en el aforo', icon:'🚤', clr:C.estado}];
+  }
+  if(origin==='crm'){
+    return [{to:'reserva', label:'Sala de espera', desc:'Queda como reserva hasta asignarla', icon:'⏳', clr:C.trans}];
+  }
+  // muelle / panel -> directo a embarcado
+  return [{to:'embarcado', label:'Embarcar directo', desc:'Nace Embarcado a un bote abierto', icon:'🚤', clr:C.estado}];
+}
+
+/* generic transition table (state independent of origin, except where noted) */
+function nextOptions(node, path){
+  const origin=path[0];
+  const prev=path.length>1?path[path.length-2]:null;
+  switch(node){
+    case 'crm': case 'muelle': case 'panel':
+      return TYPE_MENU(origin);
+    case 'libre': case 'agencia': case 'comis': case 'pasein': case 'paseout':
+      // if this type node is a fresh choice from origin -> land step
+      // paseout reached as a type from panel goes to pasado then comprar
+      if(node==='paseout'){
+        return [
+          {to:'pasado',  label:'Pasado', desc:'Sale del aforo (ya derivado)', icon:'🌊', clr:C.estado},
+          {to:'comprar', label:'Comprar', desc:'Le compras espacio a una agencia', icon:'🛒', clr:C.trans},
+          {to:'anular',  label:'Anular pase', desc:'Vuelve a un bote (reasignas)', icon:'↩️', clr:C.trans},
+        ];
+      }
+      return afterType(node, origin);
+    case 'reserva':
+      return [
+        {to:'embarcado', label:'Asignar a un bote', desc:'Valida aforo → Embarcado', icon:'🚤', clr:C.estado},
+        {to:'paseout',   label:'Convertir en pase', desc:'Pase directo a un aliado', icon:'↗️', clr:C.pax},
+      ];
+    case 'embarcado':
+      return [
+        {to:'cobrar',     label:'Cobrar', desc:'Registra el pago en Caja', icon:'💵', clr:C.oro},
+        {to:'adicionales',label:'Adicionales', desc:'Extras que suben el cobro (aun cerrada)', icon:'➕', clr:C.oro},
+        {to:'editar',     label:'Editar', desc:'Cambia tipo/contacto/pax/monto', icon:'✏️', clr:C.trans},
+        {to:'derivar',    label:'Derivar', desc:'Pasar los pax a un aliado', icon:'🔄', clr:C.trans},
+        {to:'cancelar',   label:'Cancelar', desc:'Anula, sale del aforo', icon:'🗑️', clr:C.danger},
+      ];
+    case 'adicionales':
+      return [{to:'cobrar', label:'Cobrar (monto + extras)', desc:'El total ya incluye los adicionales', icon:'💵', clr:C.oro}];
+    case 'cobrar':
+      return [{to:'caja', label:'Ver en Caja', desc:'El cobro cae en el feed del día', icon:'🧾', clr:C.oro}];
+    case 'editar':
+      return [{to:'embarcado', label:'Sigue Embarcado', desc:'"Embarcado (Editado)", sigue en aforo', icon:'🚤', clr:C.estado}];
+    case 'derivar':
+      return [{to:'paseout', label:'→ PaseOut', desc:'Se vuelve Aliado (PaseOut), Pasado', icon:'↗️', clr:C.pax}];
+    case 'anular':
+      return [{to:'embarcado', label:'Vuelve a bote', desc:'Reasignado, cuenta de nuevo', icon:'🚤', clr:C.estado}];
+    case 'comprar':
+      return [{to:'pagoAge', label:'Pago Agencia', desc:'Le debes S/ hasta pagar', icon:'🏢', clr:C.oro}];
+    case 'pasado':
+      return [
+        {to:'comprar', label:'Comprar', desc:'Salda el pase comprando espacio', icon:'🛒', clr:C.trans},
+        {to:'balAli',  label:'Balance Aliados', desc:'Queda registrado en PAX', icon:'🤝', clr:C.pax},
+      ];
+    case 'cancelar':
+      return [{to:'cancelado', label:'Cancelado', desc:'Sale del aforo y de balances', icon:'✖️', clr:C.danger}];
+    case 'pagoAge':
+      return [{to:'balAge', label:'Balance Agencias', desc:'Baja el "le_debo"', icon:'📒', clr:C.guinda}];
+    case 'cobrar_end': return [];
+    default:
+      return [];
+  }
+}
+
+/* ============== STATE ============== */
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+let path=[];          // list of node ids, path[0] is origin
+let demoTimer=null;
+
+/* ============== CANVAS (SVG) — renders the current path + option nodes ==============
+   Layout: a vertical spine. Each committed step is a node; the last node fans out
+   its option nodes below. An animated arc travels into the newest node. */
+const VB_W=560;
+const NW=150, NH=46, GAPY=86, TOPY=30;
+
+function buildCanvas(travelInto){
+  const box=$('#svgbox');
+  if(path.length===0){ box.innerHTML=''; return; }
+
+  // committed spine nodes (centered column)
+  const cxCenter=VB_W/2;
+  const spine=path.map((id,i)=>({id, x:cxCenter-NW/2, y:TOPY+i*GAPY, idx:i}));
+
+  // option nodes for the last committed node
+  const opts=nextOptions(path[path.length-1], path);
+  const optY=TOPY+path.length*GAPY;
+  const OW=Math.min(150, (VB_W-24)/Math.max(opts.length,1)-8);
+  const totalW=opts.length*OW+(opts.length-1)*8;
+  const startX=(VB_W-totalW)/2;
+  const optNodes=opts.map((o,i)=>({...o, x:startX+i*(OW+8), y:optY, w:OW}));
+
+  const VB_H=optY + (opts.length? NH+26 : 20);
+
+  // ---- edges: spine (done) ----
+  let edgeStr='', travelStr='', pulseStr='';
+  for(let i=1;i<spine.length;i++){
+    const a=spine[i-1], b=spine[i];
+    const d=`M${a.x+NW/2},${a.y+NH} C${a.x+NW/2},${a.y+NH+GAPY*.5} ${b.x+NW/2},${b.y-GAPY*.5} ${b.x+NW/2},${b.y}`;
+    edgeStr+=`<path class="gedge done" d="${d}"/>`;
+    if(travelInto && i===spine.length-1){
+      travelStr+=`<path class="travel run" d="${d}"/>`;
+    }
+  }
+  // ---- edges: option (dashed) ----
+  const last=spine[spine.length-1];
+  optNodes.forEach(o=>{
+    const d=`M${last.x+NW/2},${last.y+NH} C${last.x+NW/2},${last.y+NH+GAPY*.5} ${o.x+o.w/2},${o.y-GAPY*.5} ${o.x+o.w/2},${o.y}`;
+    edgeStr+=`<path class="gedge opt" d="${d}"/>`;
+  });
+
+  // ---- spine node markup ----
+  let nodeStr='';
+  spine.forEach((s,i)=>{
+    const info=N[s.id]; const cur=(i===spine.length-1);
+    const cls='gnode '+(cur?'cur':'done');
+    if(cur){ pulseStr=`<circle class="pulse on" cx="${s.x+NW/2}" cy="${s.y+NH/2}" r="24" fill="none" stroke="${info.chip}" stroke-width="2"/>`; }
+    nodeStr+=`<g class="${cls}" data-node="${s.id}" style="color:${info.chip}" transform="translate(${s.x},${s.y})">
+      <rect class="nbg" x="0" y="0" width="${NW}" height="${NH}" rx="14" fill="rgba(20,10,13,.9)" stroke="${info.chip}" stroke-width="1.8"/>
+      <rect x="0" y="0" width="5" height="${NH}" rx="2.5" fill="${info.chip}"/>
+      <text x="26" y="19" class="gnlabel">${info.icon} ${info.label}</text>
+      <text x="26" y="34" class="gnsub">${info.sub}</text>
+    </g>`;
+  });
+  // ---- option node markup ----
+  optNodes.forEach(o=>{
+    nodeStr+=`<g class="gnode opt" data-opt="${o.to}" style="color:${o.clr}" transform="translate(${o.x},${o.y})">
+      <rect class="nbg" x="0" y="0" width="${o.w}" height="${NH}" rx="14" fill="rgba(20,10,13,.7)" stroke="${o.clr}" stroke-width="1.8"/>
+      <text x="${o.w/2}" y="20" class="gnlabel" text-anchor="middle" style="font-size:10.5px">${o.icon} ${o.label}</text>
+      <text x="${o.w/2}" y="34" class="gnsub" text-anchor="middle" style="font-size:7.6px">toca para seguir</text>
+    </g>`;
+  });
+
+  box.innerHTML=`<svg viewBox="0 0 ${VB_W} ${VB_H}" preserveAspectRatio="xMidYMin meet" aria-label="Recorrido">
+    <g>${edgeStr}</g>
+    <g>${travelStr}</g>
+    ${pulseStr}
+    <g>${nodeStr}</g>
+  </svg>`;
+
+  // wire option clicks
+  box.querySelectorAll('[data-opt]').forEach(g=>{
+    g.addEventListener('click',()=>{ Snd.resume(); advance(g.dataset.opt); });
+    g.addEventListener('pointerenter',()=>Snd.hover(),{passive:true});
+  });
+  // wire spine node clicks -> jump back to that step
+  box.querySelectorAll('[data-node]').forEach(g=>{
+    g.addEventListener('click',()=>{
+      const id=g.dataset.node; const idx=path.indexOf(id);
+      if(idx>=0 && idx<path.length-1){ Snd.resume(); jumpTo(idx); }
+    });
+  });
+
+  // remove travel class after one pass so it doesn't loop forever (subtle)
+  if(travelInto && !RM){
+    setTimeout(()=>{ box.querySelectorAll('.travel').forEach(t=>t.classList.remove('run')); }, 1050);
+  }
+}
+
+/* ============== BREADCRUMB ============== */
+function renderCrumbs(){
+  const cw=$('#crumbs');
+  if(path.length===0){
+    cw.innerHTML='';
+    $('#crumbHint').style.display='block';
+    $('#btnBack').style.display='none';
+    $('#btnRestart').style.display='none';
+    return;
+  }
+  $('#crumbHint').style.display='none';
+  $('#btnRestart').style.display='block';
+  $('#btnBack').style.display=path.length>1?'block':'none';
+  let h='';
+  path.forEach((id,i)=>{
+    const info=N[id]; const cur=(i===path.length-1);
+    if(i>0) h+=`<span class="csep">›</span>`;
+    h+=`<span class="crumb ${cur?'cur':''}" data-crumb="${i}"><span class="cdot" style="background:${info.chip};color:${info.chip}"></span>${info.label}</span>`;
+  });
+  cw.innerHTML=h;
+  cw.querySelectorAll('[data-crumb]').forEach(el=>{
+    el.addEventListener('click',()=>{ const i=+el.dataset.crumb; if(i<path.length-1){ Snd.resume(); jumpTo(i);} });
+  });
+  // scroll to end
+  cw.scrollLeft=cw.scrollWidth;
+}
+
+/* ============== NODE PANEL ============== */
+function badgeHTML(arr){
+  return arr.map(b=>{
+    const map={money:'💵',pax:'👥',pay:'💸',caja:'🧾',bal:'📒'};
+    const cls=b.k||'';
+    return `<span class="badge ${cls}">${map[b.k]||'•'} ${b.t}</span>`;
+  }).join('');
+}
+function renderPanel(id){
+  const info=N[id];
+  $('#chooser').style.display='none';
+  const body=$('#pbody'); body.style.display='block';
+  const opts=nextOptions(id, path);
+  const isOrigin=(path.length===1);
+
+  let nextHTML;
+  if(opts.length){
+    nextHTML=`<div class="nexthd">▸ ¿Qué sigue?</div><div class="nextwrap">`+
+      opts.map((o,i)=>`<div class="nchip" data-adv="${o.to}" style="--ncc:${o.clr};animation-delay:${i*.05}s">
+        <div class="nc-ic" style="--ncc:${o.clr}">${o.icon}</div>
+        <div class="nc-tx"><b>${o.label}</b><span>${o.desc}</span></div>
+        <div class="nc-go">›</div>
+      </div>`).join('')+`</div>`;
+  }else{
+    nextHTML=`<div class="terminal"><div class="tk">🏁</div><b>Fin del recorrido</b>
+      <p>Este movimiento quedó cerrado. Usa la miga de pan o ↺ Reiniciar para explorar otro camino.</p></div>`;
+  }
+
+  const rpcHTML=info.rpc.map(r=>`<span class="rpc">${r}</span>`).join('');
+
+  body.innerHTML=`<div class="pcontent">
+    <div class="ptop">
+      <span class="pchip" style="background:${info.chip};color:${info.chip}"></span>
+      <div><div class="ptitle">${info.icon} ${info.label}</div><div class="pkind">${info.kind}</div></div>
+    </div>
+    <div class="psec"><h4>📌 Nota práctica</h4><p>${info.note}</p></div>
+    ${info.eff.length?`<div class="psec"><h4>Impacto</h4><div>${badgeHTML(info.eff)}</div></div>`:''}
+    ${nextHTML}
+    <div class="psec admin-only" style="margin-top:14px"><h4>⚙️ Admin · RPC / columna</h4><p>${rpcHTML}</p></div>
+  </div>`;
+
+  body.querySelectorAll('[data-adv]').forEach(el=>{
+    el.addEventListener('click',()=>{ Snd.resume(); advance(el.dataset.adv); });
+  });
+}
+
+/* ============== CANVAS HEADER ============== */
+function updateHead(){
+  const cur=path.length?N[path[path.length-1]]:null;
+  if(!cur){ $('#bhTitle').textContent='Punto de partida'; $('#bhSub').textContent='Todo empieza por dónde se registra el movimiento'; return; }
+  $('#bhTitle').textContent=`Paso ${path.length} · ${cur.label}`;
+  const opts=nextOptions(path[path.length-1],path);
+  $('#bhSub').textContent=opts.length?`Elige el siguiente paso válido (${opts.length})`:'Recorrido completo';
+  $('#canvHint').innerHTML=opts.length
+    ? `Toca un nodo <b>encendido</b> o un chip del panel para avanzar.`
+    : `Este camino llegó al <b>final</b>. Reinicia o vuelve por la miga de pan.`;
+}
+
+/* ============== CORE: pick origin / advance / back / jump / restart ============== */
+function pickOrigin(id){
+  path=[id];
+  buildCanvas(false);
+  renderCrumbs();
+  renderPanel(id);
+  updateHead();
+  Snd.open(); haptic(14);
+}
+function advance(to){
+  if(path[path.length-1]===to) return;
+  path.push(to);
+  buildCanvas(true);
+  renderCrumbs();
+  renderPanel(to);
+  updateHead();
+  Snd.step(); haptic(11);
+}
+function jumpTo(idx){
+  path=path.slice(0,idx+1);
+  buildCanvas(false);
+  renderCrumbs();
+  renderPanel(path[idx]);
+  updateHead();
+  Snd.back(); haptic(9);
+}
+function back(){
+  if(path.length<=1){ restart(); return; }
+  jumpTo(path.length-2);
+}
+function restart(){
+  stopDemo();
+  path=[];
+  $('#svgbox').innerHTML='';
+  $('#pbody').style.display='none';
+  $('#chooser').style.display='block';
+  renderCrumbs();
+  updateHead();
+  Snd.back(); haptic(8);
+}
+
+/* ============== ORIGIN CARDS ============== */
+$('#origins').innerHTML=ORIGINS.map(o=>`
+  <div class="ocard" data-origin="${o.id}" style="--oclr:${o.clr}">
+    <div class="oicon" style="--oclr:${o.clr}">${o.icon}</div>
+    <div class="osub">${o.sub}</div>
+    <h3>${o.name}</h3>
+    <div class="odesc">${o.desc}</div>
+    <div class="otags">${o.tags.map(t=>`<span class="otag">${t}</span>`).join('')}</div>
+  </div>`).join('');
+$$('.ocard').forEach(c=>{
+  c.addEventListener('click',()=>{ Snd.resume(); pickOrigin(c.dataset.origin); });
+  c.addEventListener('pointerenter',()=>Snd.hover(),{passive:true});
+});
+
+/* ============== BUTTONS ============== */
+$('#btnBack').addEventListener('click',()=>{ Snd.resume(); back(); });
+$('#btnRestart').addEventListener('click',()=>{ Snd.resume(); restart(); });
+
+/* ============== ADMIN TOGGLE ============== */
+$('#adminTgl').addEventListener('click',()=>{
+  Snd.resume(); Snd.tap(); haptic(8);
+  const on=document.body.classList.toggle('admin');
+  $('#tglEl').classList.toggle('on',on);
+});
+
+/* ============== DEMO (auto-recorrido) ============== */
+/* Real case: Muelle › Agencia › Embarcado › Derivar › PaseOut › Comprar › Pago Agencia › Balance */
+const DEMO=['muelle','agencia','embarcado','derivar','paseout','comprar','pagoAge','balAge'];
+let demoIdx=0, demoOn=false;
+function startDemo(){
+  stopDemo();
+  demoOn=true; demoIdx=0;
+  $('#btnDemo').classList.add('on'); $('#btnDemo').textContent='● En vivo';
+  // seed origin
+  pickOrigin(DEMO[0]);
+  demoIdx=1;
+  const step=()=>{
+    if(!demoOn) return;
+    if(demoIdx>=DEMO.length){ // finished
+      $('#btnDemo').textContent='✓ Ejemplo listo';
+      setTimeout(()=>{ if(demoOn){ $('#btnDemo').classList.remove('on'); $('#btnDemo').textContent='▶ Recorrido ejemplo'; demoOn=false; } },1800);
+      return;
+    }
+    advance(DEMO[demoIdx]); demoIdx++;
+    demoTimer=setTimeout(step, 1500);
+  };
+  demoTimer=setTimeout(step, 1400);
+}
+function stopDemo(){
+  demoOn=false;
+  if(demoTimer){ clearTimeout(demoTimer); demoTimer=null; }
+  $('#btnDemo').classList.remove('on'); $('#btnDemo').textContent='▶ Recorrido ejemplo';
+}
+$('#btnDemo').addEventListener('click',()=>{ Snd.resume(); demoOn?stopDemo():startDemo(); });
+
+/* ============== INIT ============== */
+renderCrumbs();
+updateHead();
+
+/* resume audio on first gesture */
+['pointerdown','touchstart','keydown'].forEach(ev=>window.addEventListener(ev,()=>Snd.resume(),{once:true,passive:true}));
+</script>
+</body>
+</html>
