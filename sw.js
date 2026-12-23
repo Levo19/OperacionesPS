@@ -1,5 +1,5 @@
 // Service Worker — Operaciones PS
-const CACHE_NAME = 'ops-v106';
+const CACHE_NAME = 'ops-v107';
 const SHELL = [
     './index.html',
     './app.js',

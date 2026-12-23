@@ -285,7 +285,9 @@
           return;
         }
         _gerr = ((sesion.user && sesion.user.email) || 'Tu Gmail') +
-          (j && j.ok ? ' no tiene acceso al Muelle. Pide acceso al administrador.' : ' no está invitado. Pide acceso al administrador.');
+          (j && j.ok ? ' no tiene acceso al Muelle. Pide acceso al administrador.'
+            : j && j.error === 'CUENTA_CON_CLAVE' ? ' sí está invitado, pero ese correo ya tenía una cuenta antigua con contraseña y por seguridad no se vinculó. Pide al administrador que borre esa cuenta antigua en Supabase (Authentication → Users) y vuelve a entrar con Google.'
+            : ' no está invitado. Pide acceso al administrador.');
         try { await window.SupaAPI.logout(); } catch (e) {}
       } catch (e) {}
       try { localStorage.removeItem('sot_operador'); } catch (e) {}
