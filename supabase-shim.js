@@ -267,7 +267,9 @@
     const tag = document.getElementById('ver-tag'); if (tag && typeof OPS_VERSION !== 'undefined') tag.textContent = OPS_VERSION;
     let sesion = null; try { sesion = await window.SupaAPI.sesion(); } catch (e) {}
     // Equipo Único: sesión Google → resolver identidad (requiere acceso 'muelle')
-    if (sesion && ((sesion.user || {}).app_metadata || {}).provider === 'google') {
+    // 'provider' es solo el PRIMER modo de ingreso: quien empezó con correo y luego usó Google trae ambos en 'providers'.
+    const _am = ((sesion || {}).user || {}).app_metadata || {};
+    if (sesion && (_am.provider === 'google' || (_am.providers || []).includes('google'))) {
       try {
         const { data: j, error } = await window.SupaAPI.sb.rpc('equipo_login');
         if (!error && j && j.ok && (j.accesos || {}).muelle) {
