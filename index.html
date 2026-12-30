@@ -1,9 +1,10 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-app="muelle">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Operaciones PS</title>
+    <script src="diseno-comun/ps-interruptor.js?v=70"></script>
 
     <!-- PWA -->
     <link rel="manifest" href="manifest.json">
@@ -166,6 +167,11 @@
     .facm-step { transition: transform .12s ease, background .15s ease; }
     .facm-step:active { transform: scale(.85); }
     </style>
+    <!-- Diseño B (guinda y dorado): solo actúa con html[data-ps="b"] -->
+    <link rel="stylesheet" href="diseno-comun/ps-diseno.css?v=70">
+    <link rel="stylesheet" href="muelle-iconos.css?v=70">
+    <link rel="stylesheet" href="muelle-diseno.css?v=70">
+    <script type="module" src="diseno-comun/ps-diseno.mjs?v=70"></script>
 </head>
 <body class="font-sans antialiased text-gray-800">
 
@@ -195,7 +201,7 @@
                 <p class="text-white text-[13px] font-black leading-tight">Nueva versión</p>
                 <p class="text-blue-300 text-[11px]">Actualizando en <span id="update-countdown">5</span>s…</p>
             </div>
-            <button onclick="window.location.reload()"
+            <button onclick="(window.recargarCuandoLibre || (() => window.location.reload()))()"
                 class="shrink-0 bg-white text-blue-900 font-black text-[11px] px-3 py-1.5 rounded-xl active:scale-95 transition-transform uppercase tracking-wide">
                 Ahora
             </button>
@@ -500,6 +506,7 @@
     <div id="modal-asignar-bote" class="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[90%] max-w-sm bg-white rounded-3xl p-6 z-40 hidden shadow-2xl">
         <h3 class="font-extrabold text-xl text-gray-800 mb-1">Carga desde Sala de Espera</h3>
         <p class="text-[13px] text-gray-500 mb-4 leading-snug">Mover los <span id="text-pax" class="font-bold text-blue-600"></span> PAX de <span id="text-cliente" class="font-bold text-blue-600"></span> hacia la embarcación designada.</p>
+        <div id="asignar-tour"></div>
         
         <input type="hidden" id="hidden-reserva-id">
         <input type="hidden" id="hidden-reserva-pax">
@@ -746,6 +753,7 @@
         <h3 class="font-extrabold text-xl text-purple-800 mb-1"><i class="fas fa-share-square text-purple-500 mr-2"></i>Pase Directo</h3>
         <p class="text-[11px] text-gray-500 mb-1">Reserva: <b id="pase-res-cliente" class="text-gray-800"></b></p>
         <p class="text-[11px] text-gray-500 mb-4"><b id="pase-res-pax" class="text-purple-700 text-base font-black"></b> pax serán enviados como pase a un aliado. El contacto original queda registrado.</p>
+        <div id="pase-res-tour"></div>
         <input type="hidden" id="hidden-pase-res-id">
         <input type="hidden" id="hidden-pase-res-pax">
         <input type="hidden" id="hidden-pase-res-contacto">
@@ -773,6 +781,8 @@
                 <span class="text-[10px] font-black text-white/75 uppercase tracking-widest">En vivo</span>
             </button>
         </div>
+        <!-- Versión: debajo de «En vivo», dentro del encabezado para no tapar ningún botón -->
+        <div id="ver-tag" class="max-w-md mx-auto" style="padding:0 34px 3px;margin-top:-10px;text-align:right;font-size:12px;line-height:12px;color:#fff;pointer-events:none;"></div>
         <!-- Banner de notificación — desliza desde el header, no tapa el teclado -->
         <div id="header-toast" style="max-height:0;overflow:hidden;transition:max-height 0.25s ease-out,opacity 0.25s;opacity:0;" class="w-full"></div>
     </header>
@@ -901,23 +911,46 @@
     </nav>
     <!-- Cutover a Supabase (camino B). El shim no hace nada hasta USE_SUPABASE=true en supabase-shim.js -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="supabase-data.js"></script>
-    <script src="supabase-shim.js"></script>
-    <script src="comprobante-share.js"></script>
-    <div id="ver-tag" style="position:fixed;bottom:3px;right:6px;font-size:9px;color:rgba(255,255,255,.28);z-index:99999;pointer-events:none;font-family:monospace;letter-spacing:.05em;"></div>
-    <script src="app.js"></script>
+    <script src="muelle-diseno.js?v=70"></script>
+    <script src="supabase-data.js?v=70"></script>
+    <script src="supabase-shim.js?v=70"></script>
+    <script src="comprobante-share.js?v=70"></script>
+    <script src="app.js?v=70"></script>
     <script>
-        const OPS_VERSION = 'v68';
+        const OPS_VERSION = 'v' + new URL(document.querySelector('script[src*="app.js?v="]').src).searchParams.get('v');   // la de app.js: no hay que cambiarla a mano
         try { document.getElementById('ver-tag').textContent = OPS_VERSION; } catch(e) {}
+        // ¿Se puede recargar sin cortar nada? No, si hay una hoja o ventana abierta o algo enviándose.
+        function appLibre() {
+            const hojas = 'body > [id^="modal-"]:not(#modal-backdrop):not(#modal-update), #_llegada-bs, #_anular-op-bs, #_stale-ops-bs, [id^="facm-"]';
+            if ([...document.querySelectorAll(hojas)].some(e => e.getClientRects().length)) return false;
+            if (typeof pendingPostRequests !== 'undefined' && pendingPostRequests > 0) return false;
+            if (window._offlineQBusy) return false;
+            // Subidas y guardados que van directo a la base. Pasados 5 minutos se dan por colgados: una red que nunca
+            // contesta no puede dejar la app sin actualizar para siempre.
+            const reciente = t => !!t && Date.now() - t < 300000;
+            if (reciente(window._zarpeSubiendo) || [...(window._enCurso || [])].some(m => reciente(m.t))) return false;
+            return !(typeof _facM !== 'undefined' && _facM && (_facM._feed || []).some(e => e.estado === 'enviando'));
+        }
+        let _porRecargar = false;
+        window.recargarCuandoLibre = function () {
+            if (_porRecargar) return;
+            _porRecargar = true;
+            const intenta = () => appLibre() ? window.location.reload() : setTimeout(intenta, 1500);
+            intenta();
+        };
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', () => {
-                navigator.serviceWorker.register('./sw.js')
-                    .catch(err => console.warn('SW no registrado:', err));
+                navigator.serviceWorker.register('./sw.js').then(reg => {
+                    // La versión nueva queda esperando y toma el mando recién cuando la app está libre.
+                    const activar = sw => { const intenta = () => appLibre() ? sw.postMessage('activar') : setTimeout(intenta, 1500); intenta(); };
+                    const vigilar = sw => sw && sw.addEventListener('statechange', () => { if (sw.state === 'installed' && navigator.serviceWorker.controller) activar(sw); });
+                    if (reg.waiting && navigator.serviceWorker.controller) activar(reg.waiting);
+                    vigilar(reg.installing);
+                    reg.addEventListener('updatefound', () => vigilar(reg.installing));
+                }).catch(err => console.warn('SW no registrado:', err));
             });
             // Cuando un SW nuevo toma el control → recargar para servir archivos frescos
-            navigator.serviceWorker.addEventListener('controllerchange', () => {
-                window.location.reload();
-            });
+            navigator.serviceWorker.addEventListener('controllerchange', () => window.recargarCuandoLibre());
         }
     </script>
 </body>

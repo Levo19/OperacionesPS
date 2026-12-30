@@ -87,6 +87,15 @@ if (isCheck) {
   fs.writeFileSync(tmp, out);
   console.log('Generado en ' + tmp + ' (' + out.length + ' chars). Compara con: git diff --no-index comprobante-share.js comprobante-share.js.new');
 } else {
+  // GUARDA: los papeles del diseño B viven solo en comprobante-share.js (las líneas con PSM); PS no los tiene.
+  // Si lo generado pierde alguna, no se escribe nada. Para regenerar, llévalos primero a PS o a este guion.
+  const nuevas = new Set(out.split('\n').map(l => l.trim()));
+  const perdidas = fs.readFileSync(OUT, 'utf8').split('\n').map(l => l.trim()).filter(l => l.includes('PSM') && !nuevas.has(l));
+  if (perdidas.length) {
+    console.error('NO se regeneró comprobante-share.js: se perderían ' + perdidas.length + ' líneas de los papeles del diseño B:');
+    perdidas.forEach(l => console.error('  ' + l.slice(0, 100)));
+    process.exit(1);
+  }
   fs.writeFileSync(OUT, out);
   console.log('✓ comprobante-share.js regenerado (' + out.length + ' chars). Corre: node --check comprobante-share.js');
 }

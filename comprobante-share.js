@@ -67,9 +67,19 @@ function _facEnsureQR() {
   return _facQRPromise;
 }
 
+// Diseño B: logo aprobado de la agencia (es quien vende en el muelle).
+function _facLogoSrc() { return window.PSM && window.PSM.on ? './logos/ficha-640.png' : './logo.png'; }
+// En el PDF el logo nuevo conserva su proporción; el de antes queda como estaba.
+function _facLogoPdf(doc, logo, x, y, w, h) {
+  try {
+    if (window.PSM && window.PSM.on) { const p = doc.getImageProperties(logo); h = w * p.height / p.width; }
+    doc.addImage(logo, 'PNG', x, y, w, h);
+  } catch (e) {}
+}
+
 function _facLoadLogo() {
   if (_facLogoPromise) return _facLogoPromise;
-  _facLogoPromise = fetch('./logo.png').then(r => r.ok ? r.blob() : Promise.reject(new Error('no logo')))
+  _facLogoPromise = fetch(_facLogoSrc()).then(r => r.ok ? r.blob() : Promise.reject(new Error('no logo')))
     .then(b => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error('logo')); fr.readAsDataURL(b); }))
     .catch(() => null);
   return _facLogoPromise;
@@ -311,14 +321,15 @@ async function _facRasterizar(c, fmt) {
   host.className = 'fac-raster-host';
   host.innerHTML = _facPdfPreviewHTML(c, fmt);
   document.body.appendChild(host);
+  if (window.PSM) window.PSM.papel(host);
   // el .fpdf-paper trae su propio max-width; lo soltamos para que ocupe el ancho del host
   const paper = host.querySelector('.fpdf-paper'); if (paper) { paper.style.maxWidth = 'none'; paper.style.width = '100%'; paper.style.margin = '0'; paper.style.boxShadow = 'none'; }
-  // Logo como dataURL: un <img src="./logo.png"> cross-origin/file:// CONTAMINA el canvas y
+  // Logo como dataURL: un <img src="${_facLogoSrc()}"> cross-origin/file:// CONTAMINA el canvas y
   // toBlob/toDataURL revientan. Embebido como dataURL el canvas queda limpio en cualquier origen.
   let logoData = null; try { logoData = await _facLoadLogo(); } catch (e) {}
   host.querySelectorAll('img').forEach(img => {
-    if (logoData && /logo\.png/.test(img.getAttribute('src') || '')) img.src = logoData;
-    else if (!logoData && /logo\.png/.test(img.getAttribute('src') || '')) img.remove();   // sin logo: quítalo (no contamina)
+    if (logoData && /(logo|ficha-640)\.png/.test(img.getAttribute('src') || '')) img.src = logoData;
+    else if (!logoData && /(logo|ficha-640)\.png/.test(img.getAttribute('src') || '')) img.remove();   // sin logo: quítalo (no contamina)
   });
   // esperar a que las imágenes (logo dataURL + QR dataURL) queden decodificadas
   await Promise.all(Array.from(host.querySelectorAll('img')).map(img => (img.complete && img.naturalWidth) ? Promise.resolve() : new Promise(r => { img.onload = img.onerror = r; setTimeout(r, 1200); })));
@@ -369,8 +380,8 @@ function _facPdfPreviewHTML(c, fmt) {
   const selloAnulado = String(c.estado || '') === 'anulada' ? '<div class="fpdf-anulado"><span>ANULADO</span></div>' : '';
   const obsA4 = obs ? `<div style="margin-top:8px;padding:7px 11px;border:1px solid #e3d9c4;background:#fdfaf2;border-radius:6px;font-size:8.5px;color:#5a4a2a;line-height:1.4"><b style="letter-spacing:.03em">OBSERVACIONES: </b>${_facEsc(obs)}</div>` : '';
   const obs80 = obs ? `<div style="margin-top:5px;padding:5px 8px;border:1px solid #e3d9c4;background:#fdfaf2;border-radius:5px;font-size:8px;color:#5a4a2a;line-height:1.35"><b>OBS: </b>${_facEsc(obs)}</div>` : '';
-  const expBadgeA4 = esExportDoc ? `<div style="display:inline-flex;align-items:center;gap:4px;margin-top:5px;padding:2px 9px;border-radius:999px;background:#e0f2fe;border:1px solid #7dd3fc;color:#075985;font-size:8px;font-weight:800;letter-spacing:.03em">🌎 EXPORTACIÓN · 0% IGV (Art. 33° Ley IGV)</div>` : '';
-  const expBadge80 = esExportDoc ? `<div style="margin:4px auto 0;display:inline-block;padding:2px 8px;border-radius:999px;background:#e0f2fe;border:1px solid #7dd3fc;color:#075985;font-size:7.5px;font-weight:800">🌎 EXPORTACIÓN · 0% IGV</div>` : '';
+  const expBadgeA4 = esExportDoc ? `<div style="display:inline-flex;align-items:center;gap:4px;margin-top:5px;padding:2px 9px;border-radius:999px;background:#e0f2fe;border:1px solid #7dd3fc;color:#075985;font-size:8px;font-weight:800;letter-spacing:.03em">EXPORTACIÓN · 0% IGV (Art. 33° Ley IGV)</div>` : '';
+  const expBadge80 = esExportDoc ? `<div style="margin:4px auto 0;display:inline-block;padding:2px 8px;border-radius:999px;background:#e0f2fe;border:1px solid #7dd3fc;color:#075985;font-size:7.5px;font-weight:800">EXPORTACIÓN · 0% IGV</div>` : '';
 
   if (esA4) {
     // ── A4 HORIZONTAL (apaisado) — fiel al PDF: emisor izq, recuadro doc der, tabla ancha + totales a la derecha ──
@@ -384,7 +395,7 @@ function _facPdfPreviewHTML(c, fmt) {
     return `<div class="fpdf-paper a4l">${selloAnulado}
       <div class="fpdf-a4-top">
         <div class="fpdf-a4-emisor">
-          <img src="./logo.png" alt="" onerror="this.style.display='none'">
+          <img src="${_facLogoSrc()}" alt="" onerror="this.style.display='none'">
           <div>
             <div class="fpdf-brand" style="font-size:17px">${_facEsc(_FAC_EMISOR.marca)}</div>
             <div style="font-size:8px;color:#333;font-weight:600;margin-top:1px;line-height:1.3">${_facEsc(_FAC_EMISOR.razon)}</div>
@@ -431,8 +442,8 @@ function _facPdfPreviewHTML(c, fmt) {
       <td class="num">${_facMoney(i.cantidad * i.precio)}</td>
     </tr>`).join('');
   return `<div class="fpdf-paper mm80">${selloAnulado}
-    <div style="text-align:center">
-      <img src="./logo.png" alt="" style="height:38px;display:block;margin:0 auto 4px" onerror="this.style.display='none'">
+    <div class="m-cab" style="text-align:center">
+      <img src="${_facLogoSrc()}" alt="" style="height:38px;display:block;margin:0 auto 4px" onerror="this.style.display='none'">
       <div class="fpdf-brand" style="font-size:15px">${_facEsc(_FAC_EMISOR.marca)}</div>
       <div style="font-size:7px;color:#333;font-weight:600;margin-top:1px">${_facEsc(_FAC_EMISOR.razon)}</div>
       <div style="font-size:8px;color:#555;margin-top:2px">${rucLine}</div>
@@ -483,7 +494,9 @@ async function _facGenPDF(c, fmtOverride) {
   const T = _facPdfTotales(c);
   const num = _facNumFmt(c);
   const ncL = _facNCLegal(c);   // bloque legal SUNAT si es Nota de Crédito
-  const guinda = [168, 28, 45], ink = [26, 26, 26], gray = [110, 110, 110];
+  const B = !!(window.PSM && window.PSM.on);   // diseño nuevo
+  const guinda = B ? [152, 27, 32] : [168, 28, 45], ink = [26, 26, 26], gray = [110, 110, 110];
+  const blanco = [255, 255, 255];
   const _anulado = String(c.estado || '') === 'anulada';
   const _sello = (doc, W, H) => { if (!_anulado) return; try { doc.saveGraphicsState && doc.setGState && doc.setGState(new doc.GState({ opacity: 0.35 })); } catch (e) {} doc.setTextColor(168, 28, 45); doc.setFont('helvetica', 'bold'); doc.setFontSize(W > 120 ? 60 : 30); try { doc.text('ANULADO', W / 2, H / 2, { align: 'center', angle: 24 }); } catch (e) { doc.text('ANULADO', W / 2, H / 2, { align: 'center' }); } try { doc.setGState && doc.setGState(new doc.GState({ opacity: 1 })); } catch (e) {} doc.setTextColor(...ink); };
   const fecha = String(c.creado || c.fecha || c.creado_at || '').slice(0, 16);
@@ -499,21 +512,26 @@ async function _facGenPDF(c, fmtOverride) {
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const W = 297, H = 210, M = 16;
     // Cabecera: logo + emisor (izq)
-    if (logo) { try { doc.addImage(logo, 'PNG', M, 13, 26, 22); } catch (e) {} }
+    if (B) {
+      doc.setFillColor(...guinda); doc.roundedRect(M - 4, 8, W - 2 * M + 8, 34, 2.5, 2.5, 'F');
+      if (logo) { doc.setFillColor(...blanco); doc.roundedRect(M, 12, 26, 26, 4, 4, 'F'); _facLogoPdf(doc, logo, M + 1, 13, 24, 24); }
+    } else if (logo) { _facLogoPdf(doc, logo, M, 13, 26, 22); }
     const hx = logo ? M + 32 : M;
     let y = 20;
-    doc.setTextColor(...guinda); doc.setFont('helvetica', 'bold'); doc.setFontSize(19);
+    doc.setTextColor(...(B ? blanco : guinda)); doc.setFont('helvetica', 'bold'); doc.setFontSize(19);
     doc.text(_FAC_EMISOR.marca, hx, y); y += 6;
-    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    doc.setTextColor(...(B ? blanco : ink)); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
     const rzL = doc.splitTextToSize(_FAC_EMISOR.razon, 150);
     doc.text(rzL, hx, y); y += 3.8 * rzL.length + 1;
-    doc.setTextColor(...gray); doc.setFontSize(8.5);
+    doc.setTextColor(...(B ? blanco : gray)); doc.setFontSize(8.5);
     const dirL = doc.splitTextToSize(rucLine + '   ·   ' + _FAC_EMISOR.direccion, 150);
     doc.text(dirL, hx, y); y += 3.4 * dirL.length;
-    if (_FAC_EMISOR.actividad) { doc.setFontSize(7.5); doc.setTextColor(150, 150, 150); doc.text(_FAC_EMISOR.actividad, hx, y); }
+    if (_FAC_EMISOR.actividad) { doc.setFontSize(7.5); doc.setTextColor(...(B ? blanco : [150, 150, 150])); doc.text(_FAC_EMISOR.actividad, hx, y); }
     // Recuadro documento (arriba-derecha)
     const bw = 76, bx = W - M - bw;
-    doc.setDrawColor(...guinda); doc.setLineWidth(0.7); doc.roundedRect(bx, 13, bw, 25, 2.5, 2.5);
+    doc.setDrawColor(...guinda); doc.setLineWidth(0.7);
+    if (B) { doc.setFillColor(...blanco); doc.roundedRect(bx, 12.5, bw, 25, 2.5, 2.5, 'F'); }
+    else doc.roundedRect(bx, 13, bw, 25, 2.5, 2.5);
     doc.setTextColor(...guinda); doc.setFont('helvetica', 'bold'); doc.setFontSize(11);
     doc.text(_facTituloDoc(c), bx + bw / 2, 22, { align: 'center', maxWidth: bw - 6 });
     doc.setFontSize(15); doc.setTextColor(...ink); doc.text(num, bx + bw / 2, 33, { align: 'center' });
@@ -580,7 +598,8 @@ async function _facGenPDF(c, fmtOverride) {
     const glx = gx + 6, grx = gx + gw - 6; let gy = topY + 9;
     const gRow = (lbl, val, big) => {
       doc.setFont('helvetica', big ? 'bold' : 'normal'); doc.setFontSize(big ? 13 : 9.5);
-      doc.setTextColor(...(big ? guinda : ink));
+      doc.setTextColor(...(big ? (B ? blanco : guinda) : ink));
+      if (B && big) { doc.setFillColor(...guinda); doc.rect(gx + 2, gy - 6, gw - 4, 9, 'F'); }
       doc.text(lbl, glx, gy); doc.text(_facSim(T.moneda) + ' ' + _facMoney(val), grx, gy, { align: 'right' });
       gy += big ? 10 : 7;
     };
@@ -632,6 +651,11 @@ async function _facGenPDF(c, fmtOverride) {
     const vendA4 = String(c.creado_por || '').trim();
     const foot = doc.splitTextToSize('Representación impresa de la ' + _facTipoShort(c) + ' ELECTRÓNICA. Emitida mediante SUNAT · NubeFact.' + (vendA4 ? '  ·  Emitido por: ' + vendA4 : '') + (hashTxt ? '  ' + hashTxt : ''), W - M - footTextX);
     doc.text(foot, footTextX, footY + 4);
+    if (B) {   // firma LevoDev al pie
+      doc.setFillColor(10, 37, 64); doc.rect(M - 4, H - 10, W - 2 * M + 8, 7, 'F');
+      doc.setTextColor(251, 191, 36); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
+      doc.text((window.PSM && window.PSM.firmaTexto) || 'Hecho con LevoDev · levodev.app', W / 2, H - 5.4, { align: 'center' });
+    }
     _sello(doc, W, H);
     return doc;
   }
@@ -647,7 +671,7 @@ async function _facGenPDF(c, fmtOverride) {
   const doc = new jsPDF({ unit: 'mm', format: [w, est] });
   let y = 8;
   const center = (txt, size, bold, color) => { doc.setFont('helvetica', bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...(color || ink)); doc.text(txt, w / 2, y, { align: 'center', maxWidth: cw }); };
-  if (logo) { try { doc.addImage(logo, 'PNG', (w - 24) / 2, y, 24, 20); y += 22; } catch (e) {} }
+  if (logo) { _facLogoPdf(doc, logo, (w - 24) / 2, y, 24, 20); y += 22; }
   center(_FAC_EMISOR.marca, 11, true, guinda); y += 4.2;
   doc.setFont('helvetica', 'normal'); doc.setFontSize(6.6); doc.setTextColor(...ink);
   doc.splitTextToSize(_FAC_EMISOR.razon, cw).forEach(ln => { doc.text(ln, w / 2, y, { align: 'center' }); y += 2.9; });

@@ -1,3 +1,5 @@
 supabase/
 *.md
 test_zarpe.js
+diseno-pruebas/
+SELLO.json

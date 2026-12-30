@@ -1,29 +1,44 @@
 // Service Worker — Operaciones PS
-const CACHE_NAME = 'ops-v107';
+const CACHE_NAME = 'ops-v109';
 const SHELL = [
     './index.html',
-    './app.js',
-    './supabase-data.js',
-    './supabase-shim.js',
-    './comprobante-share.js',
+    './app.js?v=70',
+    './supabase-data.js?v=70',
+    './supabase-shim.js?v=70',
+    './comprobante-share.js?v=70',
     './logo.png',
     './manifest.json',
-    './icon.svg'
+    './icon.svg',
+    './logos/icono.svg',
+    './logos/icono-192.png',
+    './logos/ficha-640.png',
+    './logos/favicon.svg',
+    './logos/logo-fondo-oscuro.svg',
+    './muelle-diseno.js?v=70',
+    './muelle-diseno.css?v=70',
+    './muelle-iconos.css?v=70',
+    './diseno-comun/ps-interruptor.js?v=70',
+    './diseno-comun/ps-diseno.css?v=70',
+    './diseno-comun/ps-diseno.mjs?v=70',
+    './diseno-comun/letras/inter.woff2',
+    './diseno-comun/letras/jetbrains-mono.woff2',
+    './diseno-comun/letras/space-grotesk.woff2'
 ];
 
 // Instalación: cachear la shell de la app
 self.addEventListener('install', e => {
     e.waitUntil(
-        caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL))
+        caches.open(CACHE_NAME).then(cache => cache.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
     );
-    self.skipWaiting();
+    // Sin skipWaiting: la página pide el relevo cuando no hay nada a medias (ver index.html).
 });
+self.addEventListener('message', e => { if (e.data === 'activar') self.skipWaiting(); });
 
 // Activación: limpiar caches viejos
 self.addEventListener('activate', e => {
     e.waitUntil(
         caches.keys().then(keys =>
-            Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k)))
+            Promise.all(keys.filter(k => k.startsWith('ops-') && k !== CACHE_NAME).map(k => caches.delete(k)))
         )
     );
     self.clients.claim();
@@ -71,6 +86,12 @@ self.addEventListener('fetch', e => {
         return;
     }
 
+    // Piezas del diseño → del caché de ESTA versión, para no mezclar hojas viejas con nuevas.
+    if (/\/(diseno-comun\/|muelle-diseno\.|muelle-iconos\.|logos\/)/.test(url)) {
+        e.respondWith(caches.open(CACHE_NAME).then(async c => (await c.match(e.request)) || fetch(e.request)));
+        return;
+    }
+
     // Shell local (index.html, app.js) → red primero CON TIMEOUT de 4s, cache como respaldo.
     // Sin el timeout, al reabrir la PWA en iPhone con la red "despertando" el fetch del
     // index.html podía colgarse → pantalla en blanco/congelada. Ahora: 4s y arranca del
@@ -86,7 +107,8 @@ self.addEventListener('fetch', e => {
         const timeout = new Promise(resolve => setTimeout(() => resolve(null), 4000));
         const winner = await Promise.race([network, timeout.then(() => null)]).catch(() => null);
         if (winner) return winner;
-        const cached = await caches.match(e.request) || await caches.match('./index.html');
+        // index.html solo sirve de respaldo para abrir la página, nunca en lugar de un script o una hoja
+        const cached = await caches.match(e.request) || (e.request.mode === 'navigate' ? await caches.match('./index.html') : null);
         if (cached) { network.catch(() => {}); return cached; }   // red sigue en 2º plano actualizando caché
         return network.catch(() => new Response('Sin conexión', { status: 503 }));
     })());
@@ -98,7 +120,7 @@ self.addEventListener('push', e => {
     try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: 'Operaciones PS', body: e.data ? e.data.text() : '' }; }
     e.waitUntil(self.registration.showNotification(d.title || 'Operaciones PS', {
         body: d.body || '',
-        icon: d.icon || './logo.png',
+        icon: d.icon || './logos/icono-192.png',
         badge: d.badge || './logo.png',
         tag: d.tag || 'muelle-recordatorio',   // el nuevo reemplaza al anterior (no se apilan)
         renotify: true,

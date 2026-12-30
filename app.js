@@ -1,3 +1,5 @@
+// Si un caché viejo sirve un index.html sin muelle-diseno.js, la app sigue como hoy.
+window.PSM = window.PSM || { on: false, n: a => a, ic: e => e, t: s => s, m: s => s, firma: () => '', svg: () => '', papel() {} };
 const GAS_URL = 'https://legacy.invalid/gas';   // sentinela: el shim intercepta TODO fetch a este prefijo → SupaAPI (cero GAS real)
 
 let myOpName = localStorage.getItem('sot_operador') || null;
@@ -11,7 +13,7 @@ async function comprimirFotoZarpe(file, opts) {
     opts = opts || {};
     const maxDim  = opts.maxDim  || 2200;
     const quality = opts.quality || 0.85;
-    const SMALL_BYTES = 900 * 1024; // ~900KB
+    const SMALL_BYTES = opts.chico || 900 * 1024; // ~900KB
     try {
         if (!file || !/^image\//.test(file.type || '')) return { blob: file, dataURL: null, width: 0, height: 0 };
         // Cargar la imagen (createImageBitmap respeta orientación EXIF donde exista)
@@ -49,6 +51,26 @@ async function comprimirFotoZarpe(file, opts) {
     }
 }
 
+// ── Foto del comprobante de caja: chica, para que quepa en el diario del celular y suba con señal lenta ──
+// Devuelve el dataURL, o null si la foto no se pudo leer. Nunca falla ni se cuelga: el cobro no espera más que esto.
+async function _prepararFotoCaja(file) {
+    const tope = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r(null), ms))]);
+    const lee = b => new Promise(r => { const l = new FileReader(); l.onload = () => r(l.result || null); l.onerror = () => r(null); l.readAsDataURL(b); });
+    let mejor = null;
+    const reduce = async () => {
+        let f = file;
+        for (const [maxDim, quality] of [[1600, 0.75], [1280, 0.65], [1000, 0.55]]) {
+            const c = await comprimirFotoZarpe(f, { maxDim, quality, chico: 250 * 1024 });
+            const u = c.dataURL || await lee(c.blob);
+            if (u && (!mejor || u.length < mejor.length)) mejor = u;
+            if (!c.width || (mejor && mejor.length <= 400000)) break;   // sin ancho: el celular no sabe abrirla y va como está
+            f = c.blob;
+        }
+        return mejor;
+    };
+    try { return (await tope(reduce(), 9000)) || mejor || (await tope(lee(file), 4000)); } catch (e) { return mejor; }
+}
+
 // ── PWA Install prompt ────────────────────────────────────────────────────
 let _pwaPrompt = null;
 window.addEventListener('beforeinstallprompt', e => {
@@ -81,6 +103,37 @@ function cambiarOperador() {
 // ── Cache local del dashboard (offline-first) ─────────────────────────────
 const _CACHE_KEY = 'sot_dashboard_cache';
 
+// La caja de la app mezcla lo que está en la base con filas propias que aún no lo están (número provisional «temp-»). Solo lo de la base se guarda en la
+// copia: lo que falta subir ya está en el diario, y si se rechaza no debe quedar como pagado al reabrir.
+function _sinBase(c) { return String(c.id || '').startsWith('temp-'); }
+function _cajaFija(caja) { return (caja || []).filter(c => !_sinBase(c)).map(({ _syncing, _queued, ...c }) => c); }
+function _cacheCaja() {   // la copia al día en cuanto cambia lo cobrado, sin esperar a la próxima lectura completa
+    try {
+        const c = JSON.parse(localStorage.getItem(_CACHE_KEY) || 'null');
+        if (c) localStorage.setItem(_CACHE_KEY, JSON.stringify({ ...c, caja: _cajaFija(window.cajaData) }));
+        return true;
+    } catch (e) { return false; }
+}
+// TODA lectura de la base pasa por aquí para cambiar la caja: conserva los cobros que se están enviando y los recién confirmados que esa lectura aún no trae.
+// turno = _cajaTurno() al pedir la lectura: si ya se aplicó una pedida después, esta llegó tarde y no se usa.
+let _cajaTurnos = 0, _cajaTurnoUsado = 0;
+function _cajaTurno() { return ++_cajaTurnos; }
+function _cajaDeBase(base, turno) {
+    const antes = window.cajaData || [];
+    if (turno < _cajaTurnoUsado) return;
+    _cajaTurnoUsado = turno;
+    const nuevas = base.filter(b => !antes.some(c => c.id === b.id));
+    const sigue = antes.filter(c => {
+        if (!c._syncing || base.some(b => b.id === c.id)) return false;
+        // Ya entró y solo falta la respuesta: se muestra una vez, la de la base (que siga sin poder cobrarse lo dice el diario)
+        const i = !_sinBase(c) ? -1 : nuevas.findIndex(b => (b.id_movimiento || '') === (c.id_movimiento || '') && (b.id_contacto || '') === (c.id_contacto || '') && b.categoria === c.categoria && Math.abs(b.monto - c.monto) < 0.005);
+        if (i !== -1) nuevas.splice(i, 1);
+        return i === -1;
+    });
+    window.cajaData = [...sigue, ...base];
+    _cacheCaja();
+}
+
 function _saveDashboardCache() {
     try {
         localStorage.setItem(_CACHE_KEY, JSON.stringify({
@@ -90,7 +143,7 @@ function _saveDashboardCache() {
             catalogos:   window.catalogosData     || {},
             reservas:    window.reservasData      || [],
             pases:       window.pasesExternosData || [],
-            caja:        window.cajaData          || [],
+            caja:        _cajaFija(window.cajaData),
         }));
     } catch(e) {} // localStorage lleno — silenciar
 }
@@ -108,7 +161,7 @@ function _loadDashboardCache() {
         window.catalogosData     = c.catalogos   || {};
         window.reservasData      = c.reservas    || [];
         window.pasesExternosData = (c.pases || []).filter(p => esFechaHoy(p.timestamp));
-        window.cajaData          = c.caja        || [];
+        window.cajaData          = _cajaFija(c.caja);
         return true;
     } catch(e) { return false; }
 }
@@ -358,7 +411,7 @@ function _mostrarBannerActualizacion() {
         if (secs <= 0) {
             clearInterval(_updateCountdownTimer);
             _updateCountdownTimer = null;
-            window.location.reload();
+            (window.recargarCuandoLibre || (() => window.location.reload()))();
         }
     }, 1000);
 }
@@ -565,7 +618,7 @@ function _cerrarOpsAntiguas() {
     bs.innerHTML = `<div style="background:white;border-radius:24px 24px 0 0;padding:24px;width:100%;box-shadow:0 -20px 60px rgba(0,0,0,.2);">
         <div style="width:40px;height:4px;background:#e5e7eb;border-radius:4px;margin:0 auto 20px;"></div>
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
-            <div style="width:48px;height:48px;background:#fff7ed;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;">⚠️</div>
+            <div style="width:48px;height:48px;background:#fff7ed;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;">${PSM.ic('⚠️', 'alerta')}</div>
             <div><strong style="font-size:17px;color:#111;">Operaciones de días anteriores</strong><br>
             <span style="font-size:12px;color:#6b7280;">Se cerraron automáticamente al abrir la app.</span></div>
         </div>
@@ -573,6 +626,7 @@ function _cerrarOpsAntiguas() {
             ${detalle}
         </ul>
         <button onclick="document.getElementById('_stale-ops-bs').remove()" style="width:100%;background:#f97316;color:white;font-weight:900;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">Entendido</button>
+        ${PSM.firma()}
     </div>`;
     document.body.appendChild(bs);
     bs.addEventListener('click', e => { if (e.target === bs) bs.remove(); });
@@ -625,6 +679,7 @@ function fetchDashboardData() {
 
     let ctrl = new AbortController();
     let abortTimer = setTimeout(() => ctrl.abort(), 12000);
+    const turno = _cajaTurno();
 
     fetch(GAS_URL + "?action=getDashboardData", { signal: ctrl.signal })
         .then(res => {
@@ -646,7 +701,7 @@ function fetchDashboardData() {
             window.catalogosData     = data.catalogos || {};
             window.reservasData      = data.sala_de_espera || [];
             window.pasesExternosData = (data.pases_externos || []).filter(p => esFechaHoy(p.timestamp));
-            window.cajaData          = data.movimientos_dia || [];
+            _cajaDeBase(data.movimientos_dia || [], turno);
 
             try { renderCatalogos(data.catalogos); } catch(e) { console.error('renderCatalogos:', e); }
             try { _cerrarOpsAntiguas(); } catch(e) { console.error('_cerrarOpsAntiguas:', e); }
@@ -693,6 +748,7 @@ function syncManifestBg() {
     // Guardar los temps locales ANTES de sobrescribir — para re-inyectar los no confirmados
     let localOp     = window.operacionesData?.find(o => o.id === opId);
     let localTemps  = (localOp?.manifiesto || []).filter(m => m._syncing || (m.id && m.id.startsWith('temp-')));
+    const turno = _cajaTurno();
 
     fetch(GAS_URL + "?action=getDashboardData")
         .then(r => r.json())
@@ -702,7 +758,11 @@ function syncManifestBg() {
             window.contactosData     = data.catalogos?.contactos || window.contactosData;
             window.catalogosData     = data.catalogos || window.catalogosData;
             window.reservasData      = data.sala_de_espera || [];
-            window.cajaData          = data.movimientos_dia || [];
+            _cajaDeBase(data.movimientos_dia || [], turno);
+            if (data.pases_externos) {   // los pases también, menos los que siguen enviándose
+                const deBase = data.pases_externos.filter(p => esFechaHoy(p.timestamp));
+                window.pasesExternosData = [...(window.pasesExternosData || []).filter(p => p._syncing && !deBase.some(b => b.id === p.id)), ...deBase];
+            }
 
             // Filtrar items eliminados localmente que GAS aún no procesó
             let _delIds = window._deletedMovIds || new Set();
@@ -734,8 +794,23 @@ function syncManifestBg() {
             }
 
             actualizarModalSiAbierto();
+            renderOperaciones(window.operacionesData);
         })
         .catch(() => {});
+}
+
+// La base no aceptó un cambio de pasajeros: se dice en una ventana, que se ve encima de la lancha, y se vuelve a leer la base.
+// Quien llama ya devolvió la pantalla a como estaba, por si no hay señal para leer.
+function _cambioRechazado(res, id_mov) {
+    (window.pasesExternosData || []).forEach(p => { if (p.id === id_mov) p._syncing = false; });
+    actualizarModalSiAbierto();
+    renderOperaciones(window.operacionesData);
+    const abierta = !document.getElementById('modal-gestion-bote').classList.contains('hidden');
+    clearTimeout(window._syncTimer);
+    if (abierta) syncManifestBg(); else fetchDashboardDataBg();
+    const dice = () => alert(PSM.t('⚠️ No se guardó el cambio.') + '\n\n' + String((res && res.message) || 'Error').replace(/^[A-Z_]+: /, ''));
+    if (document.visibilityState !== 'hidden') return dice();
+    document.addEventListener('visibilitychange', dice, { once: true });
 }
 
 // Actualiza el modal de gestión bote con los datos actuales de window.operacionesData
@@ -864,6 +939,7 @@ function fetchDashboardDataBg() {
     if (anyModalOpen) return;
 
     _bgFetchInProgress = true;
+    const turno = _cajaTurno();
 
     // Dot ámbar suave mientras sincroniza en background
     let dot = document.getElementById('sync-dot');
@@ -891,7 +967,6 @@ function fetchDashboardDataBg() {
             // Preservar temps locales antes de sobrescribir
             let tempOps   = (window.operacionesData || []).filter(o => o.id === 'Creando...');
             let tempRes   = (window.reservasData || []).filter(r => r.id === 'Creando...');
-            let tempCaja  = (window.cajaData || []).filter(c => c._syncing);
             let tempPases = (window.pasesExternosData || []).filter(p => p._syncing);
 
             // Preservar items del manifiesto aún no confirmados por GAS
@@ -906,7 +981,7 @@ function fetchDashboardDataBg() {
             window.catalogosData     = data.catalogos || {};
             window.reservasData      = data.sala_de_espera || [];
             window.pasesExternosData = (data.pases_externos || []).filter(p => esFechaHoy(p.timestamp));
-            window.cajaData          = data.movimientos_dia || [];
+            _cajaDeBase(data.movimientos_dia || [], turno);
 
             // Filtrar items eliminados localmente que GAS aún no procesó
             let _delIds = window._deletedMovIds || new Set();
@@ -941,10 +1016,6 @@ function fetchDashboardDataBg() {
             tempRes.forEach(t => {
                 if (!window.reservasData.some(r => r.cliente === t.cliente && String(r.pax) === String(t.pax) && r.fecha === t.fecha))
                     window.reservasData.unshift(t);
-            });
-            tempCaja.forEach(t => {
-                if (!window.cajaData.some(c => c.id === t.id))
-                    window.cajaData.unshift(t);
             });
             tempPases.forEach(t => {
                 if (!window.pasesExternosData.some(p => p.id === t.id))
@@ -1123,7 +1194,7 @@ function _generarCardHTML(op) {
         ` : !isViaje ? `
         <div class="flex space-x-2 mt-2">
             <button class="flex-[2] bg-blue-50 text-blue-700 font-bold py-2.5 rounded-xl border border-blue-200 hover:bg-blue-100 shadow-sm transition active:scale-95 text-xs flex items-center justify-center" onclick="abrirModalGestionBote('${op.id}')">
-                <i class="fas fa-users mr-1.5"></i> Gest. PAX
+                <i class="fas fa-users mr-1.5"></i> ${PSM.n('Gest. PAX', 'Pasajeros')}
             </button>
             <button class="flex-1 bg-green-500 text-white font-bold py-2.5 rounded-xl border border-green-600 shadow-md transition active:scale-95 text-xs flex items-center justify-center" onclick="confirmarZarpe('${op.id}')">
                 <i class="fas fa-anchor mr-1.5"></i> Zarpar
@@ -1174,12 +1245,14 @@ function _generarPasesDiaHTML(pases) {
             let montoComprado = parseFloat(p.monto_comprado) || 0;
             // Detectar si ya fue pagado (hay entrada en cajaData con id_movimiento = paseId y categoria Pago Agencia)
             let pagadoTx = (window.cajaData || []).find(c =>
-                (c.id_movimiento || '') === paseId && c.categoria === 'Pago Agencia'
+                (c.id_movimiento || '') === paseId && c.categoria === 'Pago Agencia' && !c._queued
             );
             let estadoChip = pagadoTx
-                ? `<span class="inline-flex items-center gap-1 text-[8px] font-black text-green-700 bg-green-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-check-circle text-[7px]"></i>Pagado S/${montoComprado.toFixed(2)}</span>`
-                : `<span class="inline-flex items-center gap-1 text-[8px] font-black text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-clock text-[7px]"></i>Pendiente S/${montoComprado.toFixed(2)}</span>`;
-            let pagarBtn = pagadoTx ? '' :
+                ? `<span class="inline-flex items-center gap-1 text-[8px] font-black text-green-700 bg-green-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-check-circle text-[7px]"></i>Pagado ${PSM.m(`S/${montoComprado.toFixed(2)}`)}</span>`
+                : `<span class="inline-flex items-center gap-1 text-[8px] font-black text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-clock text-[7px]"></i>Pendiente ${PSM.m(`S/${montoComprado.toFixed(2)}`)}</span>`;
+            let pagoEspera = _sinSubir(paseId, 'Pago Agencia');
+            if (pagoEspera > 0) estadoChip = '';
+            let pagarBtn = pagoEspera > 0 ? _sinSubirHTML(pagoEspera, 'Pago') : pagadoTx ? '' :
                 `<button class="mt-1 w-full bg-orange-500 text-white text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-orange-600 active:scale-95 transition"
                     onclick="abrirModalCaja('pago_agencia', { id_contacto: '${agenciaCompradaId}', nombre_contacto: '${agNombre.replace(/'/g,"\\'")}', monto: ${montoComprado}, id_mov: '${paseId}', pax: ${parseInt(p.pax)||0} }); event.stopPropagation();">
                     <i class='fas fa-store text-[8px]'></i> Pagar a ${agNombre}
@@ -1190,10 +1263,11 @@ function _generarPasesDiaHTML(pases) {
             let origenTipoC = p.tipo    || '';
             if (origenIdC && !_TIPOS_SIN_COBRO.includes(origenTipoC)) {
                 let pagoStC = _calcPagoEstado({ id: paseId, tipo: origenTipoC, monto: p.monto || 0 });
-                if (pagoStC && pagoStC.estado !== 'pagado_completo' && pagoStC.estado !== 'sin_cobro') {
+                if (pagoStC && pagoStC.estado === 'sin_subir') cobrarOrigenBtn = _sinSubirHTML(pagoStC.sinSubir);
+                else if (pagoStC && pagoStC.estado !== 'pagado_completo' && pagoStC.estado !== 'sin_cobro') {
                     let montoNum = parseFloat(p.monto) || 0;
                     let pendNum  = pagoStC.pendiente;
-                    let etiqueta = pagoStC.estado === 'pagado_parcial' ? `Pend. S/${pendNum.toFixed(2)}` : `S/${montoNum.toFixed(2)}`;
+                    let etiqueta = pagoStC.estado === 'pagado_parcial' ? `Pend. ${PSM.m(`S/${pendNum.toFixed(2)}`)}` : `${PSM.m(`S/${montoNum.toFixed(2)}`)}`;
                     let nombreEsc = origen.replace(/'/g,"\\'");
                     cobrarOrigenBtn = `<button class="cobrar-btn-appear mt-1 w-full bg-green-500 text-white text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-green-600 active:scale-95 transition"
                         onclick="abrirModalCaja('cobro_directo', { id_contacto: '${origenIdC}', nombre_contacto: '${nombreEsc}', monto: ${montoNum}, id_mov: '${paseId}', pendiente: ${pendNum.toFixed(2)}, bloqueado: true }); event.stopPropagation();">
@@ -1236,13 +1310,14 @@ function _generarPasesDiaHTML(pases) {
         let paseEsCobrable = !_TIPOS_SIN_COBRO.includes(origenTipo) && !!(origenId);
         let pagoStPase = paseEsCobrable ? _calcPagoEstado({ id: paseId, tipo: origenTipo, monto: p.monto || 0, adicionales: movAdicionalesPase }) : null;
         let cobrarPaseBtn = '';
-        if (paseEsCobrable && pagoStPase && pagoStPase.estado !== 'pagado_completo') {
+        if (pagoStPase && pagoStPase.estado === 'sin_subir') cobrarPaseBtn = _sinSubirHTML(pagoStPase.sinSubir);
+        else if (paseEsCobrable && pagoStPase && pagoStPase.estado !== 'pagado_completo') {
             let montoNum = parseFloat(p.monto) || 0;
             let totalNum = montoNum + movAdicionalesSumPase;
             let pendNum  = pagoStPase.pendiente;
             let etiqueta = pagoStPase.estado === 'pagado_parcial'
-                ? `Pend. S/${pendNum.toFixed(2)}`
-                : `S/${totalNum.toFixed(2)}`;
+                ? `Pend. ${PSM.m(`S/${pendNum.toFixed(2)}`)}`
+                : `${PSM.m(`S/${totalNum.toFixed(2)}`)}`;
             let nombreEsc = origen.replace(/'/g,"\\'");
             let adicsEsc  = movAdicionalesPase.replace(/'/g,"\\'");
             cobrarPaseBtn = `<button class="cobrar-btn-appear mt-1 w-full bg-green-500 text-white text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-green-600 active:scale-95 transition"
@@ -1253,7 +1328,7 @@ function _generarPasesDiaHTML(pases) {
         }
         let adicionalesPaseBtn = paseEsCobrable ? `<button class="mt-1 w-full bg-amber-100 text-amber-700 border border-amber-200 text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-amber-200 active:scale-95 transition"
             onclick="abrirModalImpuestos('${paseId}', '${origen.replace(/'/g,"\\'")}'); event.stopPropagation();">
-            <i class='fas fa-file-invoice-dollar text-[8px]'></i> Adicionales${movAdicionalesSumPase > 0 ? ` +S/${movAdicionalesSumPase.toFixed(2)}` : ''}
+            <i class='fas fa-file-invoice-dollar text-[8px]'></i> Adicionales${movAdicionalesSumPase > 0 ? ` +${PSM.m(`S/${movAdicionalesSumPase.toFixed(2)}`)}` : ''}
         </button>` : '';
         // Botón Comprar — convierte este pase a compra de agencia
         let comprarBtn = `<button class="mt-1 w-full bg-orange-100 text-orange-700 border border-orange-200 text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-orange-200 active:scale-95 transition"
@@ -1312,8 +1387,8 @@ function renderOperaciones(operaciones) {
     let fp = opHoy.map(o => _generarCardFP(o)).join(';')
            + '|p:' + (window.pasesExternosData || []).filter(p => !/cancel/i.test(p.estado || '')).map(p => {
                let pagado  = (window.cajaData || []).some(c => (c.id_movimiento||'') === p.id && c.categoria === 'Pago Agencia') ? 1 : 0;
-               let cobrado = (window.cajaData || []).some(c => (c.id_movimiento||'') === p.id && c.categoria === 'Cobro') ? 1 : 0;
-               return `${p.id}|${p.aliadoId}|${p.id_agencia_comprada||''}|${pagado}|${cobrado}|${p.pax}`;
+               let cobrado = (window.cajaData || []).filter(c => (c.id_movimiento||'') === p.id && !c._queued).reduce((a, c) => a + (parseFloat(c.monto) || 0), 0).toFixed(2);
+               return `${p.id}|${p.aliadoId}|${p.id_agencia_comprada||''}|${pagado}|${cobrado}|${p.pax}|${_sinSubir(p.id)}|${_sinSubir(p.id, 'Pago Agencia')}`;
            }).join(',');
     if (container._fp === fp) return;
     container._fp = fp;
@@ -1592,7 +1667,7 @@ function _facMManOvRender() {
     <input id="facm-mdoc" inputmode="text" placeholder="N° de documento" value="${_facEscM(S._manualDoc)}" autocomplete="off" oninput="_facM._manualDoc=this.value" style="width:100%;padding:12px;border:1px solid #e5e7eb;border-radius:11px;margin-bottom:9px;font-size:14px">
     <input id="facm-mnom" placeholder="Nombre / Razón social" value="${_facEscM(S._manualNombre)}" autocomplete="off" oninput="_facM._manualNombre=this.value" style="width:100%;padding:12px;border:1px solid #e5e7eb;border-radius:11px;margin-bottom:9px;font-size:14px">
     ${S.manualTipo === '6' ? `<input id="facm-mdir" placeholder="Domicilio fiscal (obligatorio)" value="${_facEscM(S._manualDir)}" autocomplete="off" oninput="_facM._manualDir=this.value" style="width:100%;padding:12px;border:1px solid #e5e7eb;border-radius:11px;margin-bottom:9px;font-size:14px"><div style="font-size:10px;color:#a16207;margin:-3px 2px 10px">Va impreso en la factura.</div>` : ''}
-    <div style="display:flex;gap:9px;margin-top:4px"><button onclick="_facMManOvClose()" style="flex:1;padding:12px;border-radius:11px;border:1px solid #e5e7eb;background:#fff;color:#6b7280;font-weight:700;font-size:14px;cursor:pointer">Cancelar</button><button onclick="_facMManualOK()" style="flex:1.5;padding:12px;border-radius:11px;border:none;background:linear-gradient(135deg,#8b1a1f,#56070c);color:#fff;font-weight:800;font-size:14px;cursor:pointer">💾 Guardar</button></div>
+    <div style="display:flex;gap:9px;margin-top:4px"><button onclick="_facMManOvClose()" style="flex:1;padding:12px;border-radius:11px;border:1px solid #e5e7eb;background:#fff;color:#6b7280;font-weight:700;font-size:14px;cursor:pointer">Cancelar</button><button onclick="_facMManualOK()" style="flex:1.5;padding:12px;border-radius:11px;border:none;background:linear-gradient(135deg,#8b1a1f,#56070c);color:#fff;font-weight:800;font-size:14px;cursor:pointer">${PSM.ic('💾', 'ok')} Guardar</button></div>
   </div>`;
 }
 function _facMManTipo(t) { resTap(); resHap(6); _facM.manualTipo = t; _facMManOvRender(); }
@@ -1607,7 +1682,7 @@ async function _facMManualOK() {
   resTap(); resHap(10);
   _facMManOvClose();
   // autograba como cliente frecuente (la próxima búsqueda SÍ lo encuentra) — fire-and-forget
-  try { window.SupaAPI.guardarClienteFac({ doc_tipo: S.manualTipo, doc_numero: doc, nombre: nom, direccion: dir || null, es_extranjero: S.manualTipo === '7' }); } catch (e) {}
+  try { _anotarEnCurso(window.SupaAPI.guardarClienteFac({ doc_tipo: S.manualTipo, doc_numero: doc, nombre: nom, direccion: dir || null, es_extranjero: S.manualTipo === '7' })); } catch (e) {}
   _facMPick({ doc_tipo: S.manualTipo, doc_numero: doc, nombre: nom, direccion: dir, es_extranjero: S.manualTipo === '7' });
   mostrarToast('✓ Cliente registrado', 'success');
 }
@@ -1633,7 +1708,7 @@ function _facMCliHtml() {
     const c = S.cliente, inv = _facMCliInvalido();
     const bord = inv ? '#dc2626' : '#f0c4c6';
     const bg = inv ? 'linear-gradient(135deg,#fef2f2,#fee2e2)' : 'linear-gradient(135deg,#fdf2f2,#fbe9ea)';
-    const hint = inv ? `<div style="font-size:10.5px;color:#dc2626;font-weight:800;margin-top:6px;display:flex;align-items:center;gap:5px">⚠ ${inv} <button onclick="_facMClearCliente()" style="margin-left:auto;border:none;background:#dc2626;color:#fff;font-weight:800;font-size:10.5px;border-radius:7px;padding:3px 9px;cursor:pointer">Cambiar</button></div>` : '';
+    const hint = inv ? `<div style="font-size:10.5px;color:#dc2626;font-weight:800;margin-top:6px;display:flex;align-items:center;gap:5px">${PSM.ic('⚠', 'alerta')} ${inv} <button onclick="_facMClearCliente()" style="margin-left:auto;border:none;background:#dc2626;color:#fff;font-weight:800;font-size:10.5px;border-radius:7px;padding:3px 9px;cursor:pointer">Cambiar</button></div>` : '';
     return `<div class="facm-row${inv ? ' facm-pulse' : ''}" style="padding:11px 12px;border-radius:12px;background:${bg};border:1.5px solid ${bord};margin-bottom:10px">
       <div style="display:flex;align-items:center;gap:10px">
         <div style="flex:1;min-width:0"><div style="font-weight:800;font-size:14px;color:#3d0508;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_facEscM(c.nombre)}</div><div style="font-size:11px;color:${inv ? '#dc2626' : '#9b6b6e'}">${_facMDocLbl(c.doc_tipo)}${c.doc_numero ? ' · ' + _facEscM(c.doc_numero) : ''}</div></div>
@@ -1654,7 +1729,7 @@ function _facMRepaintCli() { const el = document.getElementById('facm-cli'); if 
 // Cliente de un resultado de API (RENIEC/SUNAT): AUTOGRABA para que la próxima búsqueda por
 // NOMBRE lo encuentre en frecuentes (antes solo se guardaba al emitir → no aparecía por nombre).
 async function _facMPickApi(a) {
-  try { window.SupaAPI.guardarClienteFac({ doc_tipo: a.doc_tipo, doc_numero: a.doc_numero, nombre: a.nombre, direccion: a.direccion || null, es_extranjero: a.doc_tipo === '7' }); } catch (e) {}
+  try { _anotarEnCurso(window.SupaAPI.guardarClienteFac({ doc_tipo: a.doc_tipo, doc_numero: a.doc_numero, nombre: a.nombre, direccion: a.direccion || null, es_extranjero: a.doc_tipo === '7' })); } catch (e) {}
   _facMPick(a);
 }
 // ── Servicios como en PS: stepper −/+ por línea, a CERO se elimina, ＋ del catálogo.
@@ -1689,9 +1764,9 @@ function _facMItPrecioSet(i, v) {
 }
 function _facMPriceChip(i) {
   const it = _facM.items[i] || { precio: 0 };
-  if (it.gratis) return `<button id="facm-iprice-${i}" onclick="_facMItPrecioEdit(${i})" title="GRATIS — valor referencial S/ ${Number(it.precio) || 0} (toca para editarlo)" style="border:1px solid rgba(192,132,252,.45);background:rgba(192,132,252,.12);border-radius:8px;padding:4px 8px;font-weight:800;font-size:11px;color:#9333ea;cursor:pointer;white-space:nowrap">🎁 GRATIS</button>`;
+  if (it.gratis) return `<button id="facm-iprice-${i}" onclick="_facMItPrecioEdit(${i})" title="GRATIS — valor referencial ${PSM.m(`S/ ${Number(it.precio) || 0}`)} (toca para editarlo)" style="border:1px solid rgba(192,132,252,.45);background:rgba(192,132,252,.12);border-radius:8px;padding:4px 8px;font-weight:800;font-size:11px;color:#9333ea;cursor:pointer;white-space:nowrap">${PSM.ic('🎁', 'regalo')} GRATIS</button>`;
   const cero = (Number(it.precio) || 0) <= 0;   // SUNAT no acepta líneas en cero → se señala
-  return `<button id="facm-iprice-${i}" class="${cero ? 'facm-pulse' : ''}" onclick="_facMItPrecioEdit(${i})" title="${cero ? 'Está en S/ 0 — SUNAT no acepta líneas en cero. Toca para ponerle precio (o márcalo 🎁).' : 'Toca para editar el precio'}" style="border:1px solid ${cero ? '#fca5a5' : '#f0e6e7'};background:${cero ? '#fef2f2' : '#faf7f7'};border-radius:8px;padding:4px 8px;font-weight:800;font-size:11.5px;color:${cero ? '#b91c1c' : '#56070c'};cursor:pointer;white-space:nowrap">${_facMSim(it.moneda)} ${it.precio}</button>`;
+  return `<button id="facm-iprice-${i}" class="${cero ? 'facm-pulse' : ''}" onclick="_facMItPrecioEdit(${i})" title="${cero ? 'Está en S/ 0 — SUNAT no acepta líneas en cero. Toca para ponerle precio (o márcalo 🎁).' : 'Toca para editar el precio'}" style="border:1px solid ${cero ? '#fca5a5' : '#f0e6e7'};background:${cero ? '#fef2f2' : '#faf7f7'};border-radius:8px;padding:4px 8px;font-weight:800;font-size:11.5px;color:${cero ? '#b91c1c' : '#56070c'};cursor:pointer;white-space:nowrap">${PSM.m(`${_facMSim(it.moneda)} ${it.precio}`)}</button>`;
 }
 // 🎁 Cortesía por servicio: no se cobra pero viaja con valor referencial (afectacion 'gratuito').
 // No se mezcla con exportación (regla SUNAT; el backend también lo rechaza).
@@ -1718,7 +1793,7 @@ function _facMItemRow(it, i) {
   const q = Number(it.cantidad) || 0;
   return `<div data-facm-it="${i}" style="position:relative;display:flex;align-items:center;gap:8px;padding:8px 9px;border:1px solid #f0e6e7;border-radius:11px;margin-bottom:6px;background:#fff">
     <div style="flex:1;min-width:0"><div title="${_facEscM(d)}" style="font-weight:700;font-size:12.5px;color:#3d0508;line-height:1.28;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere">${_facEscM(tit)}</div>${sub ? `<div style="font-size:10px;color:#9b6b6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_facEscM(sub)}</div>` : ''}</div>
-    ${_facM.export ? '' : `<button onclick="_facMItGift(${i})" title="${it.gratis ? 'Quitar cortesía (vuelve a cobrarse)' : 'Marcar como cortesía — gratis'}" style="width:30px;height:30px;border-radius:8px;border:1px solid ${it.gratis ? 'rgba(192,132,252,.5)' : '#eee'};background:${it.gratis ? 'rgba(192,132,252,.15)' : '#fff'};font-size:14px;cursor:pointer;line-height:1;padding:0;flex:0 0 auto">🎁</button>`}
+    ${_facM.export ? '' : `<button onclick="_facMItGift(${i})" title="${it.gratis ? 'Quitar cortesía (vuelve a cobrarse)' : 'Marcar como cortesía — gratis'}" style="width:30px;height:30px;border-radius:8px;border:1px solid ${it.gratis ? 'rgba(192,132,252,.5)' : '#eee'};background:${it.gratis ? 'rgba(192,132,252,.15)' : '#fff'};font-size:14px;cursor:pointer;line-height:1;padding:0;flex:0 0 auto">${PSM.ic('🎁', 'regalo')}</button>`}
     ${_facMPriceChip(i)}
     <button class="facm-step" onclick="_facMItQty(${i},-1)" style="width:32px;height:32px;border-radius:9px;border:1px solid #e5e7eb;background:#fff;color:#56070c;font-size:17px;font-weight:800;cursor:pointer;line-height:1">−</button>
     <span id="facm-itq-${i}" style="min-width:20px;text-align:center;font-weight:900;font-size:15px;color:#3d0508;display:inline-block">${q}</span>
@@ -1738,13 +1813,13 @@ function _facMSouthHtml() {
   const detrM = S.tipo === 1 && !S.export && _facMTotalSoles(t.total) > 700;   // SPOT: el umbral es en SOLES
   const detrMonto = detrM ? Math.round(t.total * 0.12 * 100) / 100 : 0;
   const detrNeto = detrM ? Math.round((t.total - detrMonto) * 100) / 100 : 0;
-  return `${S.tipo === 1 ? `<div style="margin-bottom:10px"><button onclick="_facMToggleExport()" title="${S.export ? 'Volver a factura nacional 18%' : 'Exportación de servicios (turismo receptivo) — 0% IGV'}" style="width:100%;padding:9px;border-radius:10px;border:1px solid ${S.export ? '#0ea5e9' : '#e5e7eb'};background:${S.export ? 'rgba(14,165,233,.1)' : '#fff'};color:${S.export ? '#0369a1' : '#6b7280'};font-weight:800;font-size:12.5px;cursor:pointer">🌎 ${S.export ? 'Exportación 0% IGV — activa' : '¿Exportación? (turista extranjero)'}</button></div>` : ''}<div id="facm-pago">${_facMPagoHTML(t)}</div>
+  return `${S.tipo === 1 ? `<div style="margin-bottom:10px"><button onclick="_facMToggleExport()" title="${S.export ? 'Volver a factura nacional 18%' : 'Exportación de servicios (turismo receptivo) — 0% IGV'}" style="width:100%;padding:9px;border-radius:10px;border:1px solid ${S.export ? '#0ea5e9' : '#e5e7eb'};background:${S.export ? 'rgba(14,165,233,.1)' : '#fff'};color:${S.export ? '#0369a1' : '#6b7280'};font-weight:800;font-size:12.5px;cursor:pointer">${PSM.ic('🌎', 'globo')} ${S.export ? 'Exportación 0% IGV — activa' : '¿Exportación? (turista extranjero)'}</button></div>` : ''}<div id="facm-pago">${_facMPagoHTML(t)}</div>
     <div id="facm-reglas">${_facMReglasHtml()}</div>
     ${detrM ? `<div style="margin:8px 0;padding:7px 10px;border:1px solid #A81C2D;background:#FBF0EE;border-radius:8px;line-height:1.35">
-      <div style="display:flex;justify-content:space-between;gap:8px;font-weight:900;color:#A81C2D;font-size:11px"><span>Neto a pagar al proveedor</span><span>S/ ${detrNeto.toFixed(2)}</span></div>
-      <div style="display:flex;justify-content:space-between;gap:8px;font-weight:800;color:#A81C2D;font-size:11px;margin-top:1px"><span>Detracción 12% → depositar en cta. BN</span><span>S/ ${detrMonto.toFixed(2)}</span></div>
+      <div style="display:flex;justify-content:space-between;gap:8px;font-weight:900;color:#A81C2D;font-size:11px"><span>Neto a pagar al proveedor</span><span>${PSM.m(`S/ ${detrNeto.toFixed(2)}`)}</span></div>
+      <div style="display:flex;justify-content:space-between;gap:8px;font-weight:800;color:#A81C2D;font-size:11px;margin-top:1px"><span>Detracción 12% → depositar en cta. BN</span><span>${PSM.m(`S/ ${detrMonto.toFixed(2)}`)}</span></div>
     </div>` : ''}
-    <div style="display:flex;justify-content:space-between;font-weight:900;font-size:17px;margin-bottom:12px;padding:10px 2px;border-top:1px dashed #e5e7eb;color:#3d0508"><span>TOTAL</span><span id="facm-tt">${_facMSimCPE()} ${t.total.toFixed(2)}</span></div>
+    <div style="display:flex;justify-content:space-between;font-weight:900;font-size:17px;margin-bottom:12px;padding:10px 2px;border-top:1px dashed #e5e7eb;color:#3d0508"><span>TOTAL</span><span id="facm-tt">${PSM.m(`${_facMSimCPE()} ${t.total.toFixed(2)}`)}</span></div>
     <button id="facm-emitir" onclick="_facMEmitir()" style="width:100%;padding:14px;border-radius:13px;border:none;background:linear-gradient(135deg,#8b1a1f,#56070c);color:#fff;font-weight:800;font-size:15px;box-shadow:0 6px 16px rgba(86,7,12,.32);${puede ? '' : 'opacity:.55'}">${S.tipo === 1 ? 'Emitir factura' : 'Emitir boleta'}${puede ? '' : hint}</button>`;
 }
 function _facMRepaintItems() { const el = document.getElementById('facm-items'); if (el) el.innerHTML = _facMItemsHtml(); _facMRepaintSouth(); }
@@ -1764,7 +1839,7 @@ function _facMSvcOvRender() {
       return `<button data-facm-sv="${String(sv.id).replace(/"/g, '')}" onclick="_facMSvcOvToggle('${String(sv.id).replace(/'/g, '')}')" style="display:flex;width:100%;align-items:center;gap:9px;padding:10px;border-radius:11px;border:1px solid ${on ? '#c9a84c' : '#eee'};background:${on ? '#fdf6ec' : '#fff'};margin-bottom:6px;cursor:pointer;text-align:left;transition:background .15s,border-color .15s">
         <span class="facm-svchk" style="width:18px;font-weight:900;color:#8a6d1e">${on ? '✓' : ''}</span>
         <span style="flex:1;min-width:0"><span style="display:block;font-weight:700;font-size:12.5px;color:#3d0508;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_facEscM(tit)}</span>${sub ? `<span style="display:block;font-size:10px;color:#9b6b6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_facEscM(sub)}</span>` : ''}</span>
-        <span style="font-size:11px;color:#9b6b6e;white-space:nowrap">${_facMSim(sv.moneda)} ${sv.precio}</span>
+        <span style="font-size:11px;color:#9b6b6e;white-space:nowrap">${PSM.m(`${_facMSim(sv.moneda)} ${sv.precio}`)}</span>
       </button>`; }).join('') || '<div style="padding:12px;color:#9ca3af;font-size:12px;text-align:center">Catálogo vacío</div>'}
     </div>
     <button id="facm-svgo" onclick="_facMSvcPickAdd()" ${n ? '' : 'disabled'} style="margin-top:10px;width:100%;padding:11px;border-radius:11px;border:none;background:linear-gradient(135deg,#8b1a1f,#56070c);color:#fff;font-weight:800;font-size:13px;${n ? '' : 'opacity:.5'}">${n ? `✓ Agregar ${n} servicio${n === 1 ? '' : 's'}` : 'Elige uno o más servicios'}</button>
@@ -1832,7 +1907,7 @@ async function _facMHist() {
 // texto + enlaces (imagen y PDF). Robusto en todo dispositivo.
 function _facMReenviar(c, btn) {
   if (window.CPEShare && window.CPEShare.compartir) {
-    window.CPEShare.compartir(c, { origen: 'ops', tel: c.cliente_tel || '', btn: btn });
+    _anotarEnCurso(window.CPEShare.compartir(c, { origen: 'ops', tel: c.cliente_tel || '', btn: btn }));
   } else {   // fallback mínimo si el módulo no cargó (sin red)
     resTap(); resOk();
     const numero = c.serie + '-' + String(c.numero).padStart(6, '0');
@@ -1849,6 +1924,12 @@ function _facMVoucher(id) {
   if (c.detraccion_voucher && String(c.detraccion_voucher).trim()) _facMVoucherVer(id);
   else _facMVoucherPick(id);
 }
+// Anota algo que se está subiendo o guardando; mientras dure, appLibre() no deja recargar.
+function _anotarEnCurso(promesa) {
+  const lista = window._enCurso || (window._enCurso = new Set()), marca = { t: Date.now() };
+  lista.add(marca);
+  return Promise.resolve(promesa).finally(() => lista.delete(marca));
+}
 function _facMVchCloseSheet() { var s = document.getElementById('facm-vch-sheet'); if (s) s.remove(); }
 function _facMVoucherPick(id) {
   _facMVchCloseSheet();
@@ -1857,14 +1938,15 @@ function _facMVoucherPick(id) {
   ov.innerHTML = '<div style="width:100%;max-width:430px;background:#fff;border-radius:18px 18px 0 0;padding:18px;padding-bottom:max(18px,env(safe-area-inset-bottom))" onclick="event.stopPropagation()">' +
     '<div style="font-weight:800;font-size:15px;color:#3d0508;margin-bottom:3px">Voucher de detracción</div>' +
     '<div style="font-size:12px;color:#9b6b6e;margin-bottom:13px;line-height:1.4">Sube la constancia del depósito del 12% en la cuenta del Banco de la Nación.</div>' +
-    '<label style="display:flex;align-items:center;gap:10px;padding:14px;border:1px solid #f0e6e7;border-radius:12px;margin-bottom:9px;font-weight:700;font-size:14px;color:#3d0508;cursor:pointer">📷 Tomar foto<input type="file" accept="image/*" capture="environment" style="display:none" onchange="_facMVoucherUpload(&#39;' + id + '&#39;,this.files&&this.files[0])"></label>' +
-    '<label style="display:flex;align-items:center;gap:10px;padding:14px;border:1px solid #f0e6e7;border-radius:12px;margin-bottom:9px;font-weight:700;font-size:14px;color:#3d0508;cursor:pointer">🖼️ Elegir de galería<input type="file" accept="image/*" style="display:none" onchange="_facMVoucherUpload(&#39;' + id + '&#39;,this.files&&this.files[0])"></label>' +
+    '<label style="display:flex;align-items:center;gap:10px;padding:14px;border:1px solid #f0e6e7;border-radius:12px;margin-bottom:9px;font-weight:700;font-size:14px;color:#3d0508;cursor:pointer">' + PSM.ic('📷', 'camara') + ' Tomar foto<input type="file" accept="image/*" capture="environment" style="display:none" onchange="_facMVoucherUpload(&#39;' + id + '&#39;,this.files&&this.files[0])"></label>' +
+    '<label style="display:flex;align-items:center;gap:10px;padding:14px;border:1px solid #f0e6e7;border-radius:12px;margin-bottom:9px;font-weight:700;font-size:14px;color:#3d0508;cursor:pointer">' + PSM.ic('🖼️', 'imagen') + ' Elegir de galería<input type="file" accept="image/*" style="display:none" onchange="_facMVoucherUpload(&#39;' + id + '&#39;,this.files&&this.files[0])"></label>' +
     '<button onclick="_facMVchCloseSheet()" style="width:100%;padding:12px;border:none;background:transparent;color:#9b6b6e;font-weight:700;font-size:14px;cursor:pointer">Cancelar</button>' +
     '</div>';
   ov.onclick = function (e) { if (e.target === ov) _facMVchCloseSheet(); };
   document.body.appendChild(ov); resHap(8);
 }
-async function _facMVoucherUpload(id, file) {
+function _facMVoucherUpload(id, file) { return _anotarEnCurso(_facMVoucherSubir(id, file)); }
+async function _facMVoucherSubir(id, file) {
   _facMVchCloseSheet(); if (!file) return;
   var c = _facMVchFind(id); if (!c) return;
   try {
@@ -1896,7 +1978,8 @@ async function _facMVoucherVer(id) {
   ov.onclick = function (e) { if (e.target === ov) _facMVchCerrar(); };
   document.body.appendChild(ov);
 }
-async function _facMVoucherDel(id) {
+function _facMVoucherDel(id) { return _anotarEnCurso(_facMVoucherQuitar(id)); }
+async function _facMVoucherQuitar(id) {
   var c = _facMVchFind(id); if (!c) return;
   try { if (c.detraccion_voucher) await window.SupaAPI.sb.storage.from('comprobante-pdfs').remove([c.detraccion_voucher]); } catch (e) {}
   try {
@@ -1910,7 +1993,7 @@ async function _facMAnularEnviar(id) {
   const S = _facM; const motivo = (S._anularMotivo || '').trim();
   if (!motivo) return _facMErr('Escribe el motivo de la anulación');
   fx('tap');
-  const r = await window.SupaAPI.solicitarAnulacion(id, motivo, myOpName);
+  const r = await _anotarEnCurso(window.SupaAPI.solicitarAnulacion(id, motivo, myOpName));
   if (r && r.ok) { fx('ok'); S.anularId = null; mostrarToast('Solicitud enviada a PS para revisión', 'success'); _facMHist(); }
   else _facMErr((r && r.message || 'No se pudo solicitar').replace(/^.*?:\s*/, ''));
 }
@@ -1977,7 +2060,7 @@ function _facMReglas() {
   // SUNAT rechaza líneas en S/0 (error 3105): avisar AQUÍ y no al emitir (antes el botón decía
   // "listo" y luego rebotaba con un parpadeo mudo).
   const cero = (S.items || []).find(it => !it.gratis && (Number(it.precio) || 0) <= 0);
-  if (cero) rules.push({ dura: true, ok: false, txt: '«' + String(cero.nombre || 'Un servicio').slice(0, 34) + '» está en S/ 0 — ponle precio o márcalo 🎁' });
+  if (cero) rules.push({ dura: true, ok: false, txt: '«' + String(cero.nombre || 'Un servicio').slice(0, 34) + '» está en S/ 0 — ponle precio o márcalo ' + (PSM.on ? 'como cortesía' : '🎁') });
   return rules;
 }
 // ── Chip TIPO DE PAGO (Efectivo → Virtual → Mixto, default Efectivo) — paridad PS ──
@@ -1995,7 +2078,7 @@ function _facMPagoStr(total) {
 }
 function _facMPagoHTML(t) {
   const S = _facM; const total = t.total;
-  const M = { efectivo: ['💵', 'Efectivo'], virtual: ['📲', 'Virtual'], mixto: ['🔀', 'Mixto'], tarjeta: ['💳', 'Tarjeta'] }[S.pagoTipo] || ['💵', 'Efectivo'];
+  const M = { efectivo: [PSM.ic('💵', 'billete'), 'Efectivo'], virtual: [PSM.ic('📲', 'celular'), 'Virtual'], mixto: [PSM.ic('🔀', 'cambiar'), 'Mixto'], tarjeta: [PSM.ic('💳', 'tarjeta'), 'Tarjeta'] }[S.pagoTipo] || [PSM.ic('💵', 'billete'), 'Efectivo'];
   const p = _facMPagoMxCalc(total);
   const inp = 'width:100%;padding:8px 9px;border:1px solid #e5e7eb;border-radius:9px;font-weight:700;font-size:13px;background:#fff';
   return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:${S.pagoTipo === 'mixto' ? '8' : '10'}px">
@@ -2005,12 +2088,12 @@ function _facMPagoHTML(t) {
         <button onclick="_facMPagoCiclo()" title="Toca para cambiar: Efectivo → Virtual → Mixto → Tarjeta" style="border:1px solid ${(S.pagoTipo === 'mixto' || S.pagoTipo === 'tarjeta') ? '#c9a84c' : '#e5e7eb'};background:${(S.pagoTipo === 'mixto' || S.pagoTipo === 'tarjeta') ? '#fdf6ec' : '#fff'};color:#3d0508;font-weight:800;font-size:11.5px;border-radius:999px;padding:4px 13px;cursor:pointer">${M[0]} ${M[1]}</button>
       </span>
     </div>
-    ${t.rec > 0 ? `<div style="display:flex;justify-content:space-between;font-size:11px;color:#15803d;margin:-4px 0 8px"><span>Recargo tarjeta ${Math.round(_FACM_TARJETA.rate * 100)}% (va en el comprobante)</span><span>+ ${_facMSimCPE()} ${t.rec.toFixed(2)}</span></div>` : ''}
+    ${t.rec > 0 ? `<div style="display:flex;justify-content:space-between;font-size:11px;color:#15803d;margin:-4px 0 8px"><span>Recargo tarjeta ${Math.round(_FACM_TARJETA.rate * 100)}% (va en el comprobante)</span><span>+ ${PSM.m(`${_facMSimCPE()} ${t.rec.toFixed(2)}`)}</span></div>` : ''}
     ${S.pagoTipo === 'mixto' ? `<div style="display:flex;gap:8px;margin-bottom:10px">
       <label style="flex:1;font-size:9.5px;font-weight:800;color:#9b7d80">EFECTIVO S/<input id="facm-mx-ef" type="number" inputmode="decimal" min="0" value="${p.ef || ''}" oninput="_facMPagoMxInput('ef',this.value)" style="${inp};margin-top:3px"></label>
       <label style="flex:1;font-size:9.5px;font-weight:800;color:#9b7d80">VIRTUAL S/<input id="facm-mx-vi" type="number" inputmode="decimal" min="0" value="${p.vi || ''}" oninput="_facMPagoMxInput('vi',this.value)" style="${inp};margin-top:3px"></label>
     </div>` : ''}
-    ${(_facMTotalSoles(total) >= 2000 && S.pagoTipo === 'efectivo') ? '<div style="font-size:10px;color:#a16207;margin:-4px 0 8px">⚠ ≥ S/2000: SUNAT exige medio bancario — usa Virtual o Mixto</div>' : ''}`;
+    ${(_facMTotalSoles(total) >= 2000 && S.pagoTipo === 'efectivo') ? '<div style="font-size:10px;color:#a16207;margin:-4px 0 8px">' + PSM.ic('⚠', 'alerta') + ' ≥ S/2000: SUNAT exige medio bancario — usa Virtual o Mixto</div>' : ''}`;
 }
 function _facMPagoCiclo() {
   const S = _facM;
@@ -2064,13 +2147,13 @@ function _facMChip(c) {
   // baja enviada a SUNAT pero aún no confirmada (asíncrona): no mentir que ya está anulada
   if (c.estado === 'anulada' && c.anulacion_estado === 'enviada') return '<span style="font-size:9px;font-weight:800;background:#fef9c3;color:#a16207;border-radius:6px;padding:1px 6px">⊘ baja enviada</span>';
   if (c.estado === 'anulada' || c.anulacion_estado === 'aprobada') return '<span style="font-size:9px;font-weight:800;background:#eee;color:#888;border-radius:6px;padding:1px 6px">⊘ anulada</span>';
-  const m = { aceptada: ['🟢', '#15803d', '#dcfce7', 'SUNAT'], pendiente: ['🟡', '#a16207', '#fef9c3', 'pendiente'], rechazada: ['🔴', '#b91c1c', '#fee2e2', 'rechazada'], stub: ['⚪', '#6b7280', '#f3f4f6', 'demo'] }[c.estado] || ['⚪', '#6b7280', '#f3f4f6', c.estado || '—'];
+  const m = { aceptada: [PSM.ic('🟢', 'okc'), '#15803d', '#dcfce7', 'SUNAT'], pendiente: [PSM.ic('🟡', 'reloj'), '#a16207', '#fef9c3', 'pendiente'], rechazada: [PSM.ic('🔴', 'alerta'), '#b91c1c', '#fee2e2', 'rechazada'], stub: [PSM.ic('⚪', 'punto'), '#6b7280', '#f3f4f6', 'demo'] }[c.estado] || [PSM.ic('⚪', 'punto'), '#6b7280', '#f3f4f6', c.estado || '—'];
   return `<span style="font-size:9px;font-weight:800;background:${m[2]};color:${m[1]};border-radius:6px;padding:1px 6px">${m[0]} ${m[3]}</span>`;
 }
 function _facMReglasHtml() {
   const rules = _facMReglas();
   if (!rules.length) return '';
-  const filas = rules.map(r => `<div style="display:flex;align-items:center;gap:7px;font-size:11.5px;padding:2px 0;color:${r.ok ? '#15803d' : '#a16207'}"><span style="width:14px">${r.ok ? '✅' : '⛔'}</span>${r.txt}</div>`).join('');
+  const filas = rules.map(r => `<div style="display:flex;align-items:center;gap:7px;font-size:11.5px;padding:2px 0;color:${r.ok ? '#15803d' : '#a16207'}"><span style="width:14px">${r.ok ? PSM.ic('✅', 'ok') : PSM.ic('⛔', 'prohibido')}</span>${r.txt}</div>`).join('');
   return `<div style="background:#faf7f2;border:1px solid #eadfce;border-radius:11px;padding:9px 11px;margin-bottom:10px"><div style="font-size:10px;color:#9b7d80;font-weight:800;letter-spacing:.5px;margin-bottom:3px">REQUISITOS SUNAT</div>${filas}</div>`;
 }
 function _facMPuede() { return _facMReglas().every(r => !r.dura || r.ok); }   // ¿cumple todas las reglas duras?
@@ -2081,21 +2164,21 @@ function _facMErr(m) {
   if (box) { box.style.animation = 'none'; void box.offsetWidth; box.style.animation = 'siShakeM .42s';
     setTimeout(() => { try { box.style.animation = ''; } catch (e) {} }, 470); }
   const rg = document.getElementById('facm-reglas');
-  if (rg) rg.innerHTML = '<div style="padding:8px 10px;margin-bottom:8px;border-radius:9px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:11.5px;font-weight:700;line-height:1.4">⚠ ' + _facEscM(m) + '</div>' + _facMReglasHtml();
+  if (rg) rg.innerHTML = '<div style="padding:8px 10px;margin-bottom:8px;border-radius:9px;background:#fef2f2;border:1px solid #fecaca;color:#b91c1c;font-size:11.5px;font-weight:700;line-height:1.4">' + PSM.ic('⚠', 'alerta') + ' ' + _facEscM(m) + '</div>' + _facMReglasHtml();
 }
 // Mini-feed OPTIMISTA de emisiones (arriba del Emitir): "enviando → ✓/⏳/⚠".
 function _facMFeedHtml() {
   const S = _facM; const f = S._feed || [];
   if (!f.length) return '';
   return '<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px">' + f.map((e, i) => {
-    if (e.estado === 'enviando') return `<div class="facm-feed-it" style="display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:11px;background:#fff7ed;border:1px solid #fed7aa;font-size:12px;color:#9a3412"><span class="facm-spin"></span><span style="flex:1;min-width:0">Emitiendo · ${_facEscM(e.nombre)} · ${_facMSim(e.moneda)} ${e.total.toFixed(2)}</span></div>`;
-    if (e.estado === 'error') return `<div class="facm-feed-it" style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;font-size:11.5px;color:#b91c1c"><span>⚠</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${_facEscM(e._err || 'No se pudo emitir')}</span><button onclick="_facMReintentar(${i})" style="border:none;background:#b91c1c;color:#fff;font-weight:800;font-size:11px;border-radius:7px;padding:5px 11px;cursor:pointer;flex:0 0 auto">Reintentar</button></div>`;
+    if (e.estado === 'enviando') return `<div class="facm-feed-it" style="display:flex;align-items:center;gap:9px;padding:9px 11px;border-radius:11px;background:#fff7ed;border:1px solid #fed7aa;font-size:12px;color:#9a3412"><span class="facm-spin"></span><span style="flex:1;min-width:0">Emitiendo · ${_facEscM(e.nombre)} · ${PSM.m(`${_facMSim(e.moneda)} ${e.total.toFixed(2)}`)}</span></div>`;
+    if (e.estado === 'error') return `<div class="facm-feed-it" style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:#fef2f2;border:1px solid #fecaca;font-size:11.5px;color:#b91c1c"><span>${PSM.ic('⚠', 'alerta')}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${_facEscM(e._err || 'No se pudo emitir')}</span><button onclick="_facMReintentar(${i})" style="border:none;background:#b91c1c;color:#fff;font-weight:800;font-size:11px;border-radius:7px;padding:5px 11px;cursor:pointer;flex:0 0 auto">Reintentar</button></div>`;
     const num = e.serie + '-' + String(e.numero).padStart(6, '0'); const pend = e.estado === 'pendiente';
-    return `<div class="facm-feed-it" style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:${pend ? '#fefce8' : '#f0fdf4'};border:1px solid ${pend ? '#fde68a' : '#bbf7d0'};font-size:12px;color:${pend ? '#a16207' : '#15803d'}"><span>${pend ? '⏳' : '✓'}</span><span style="flex:1;min-width:0;font-weight:800">${num}${pend ? ' · en proceso' : ''}</span><span style="color:#6b7280">${_facMSim(e.moneda)} ${e.total.toFixed(2)}</span></div>`;
+    return `<div class="facm-feed-it" style="display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:11px;background:${pend ? '#fefce8' : '#f0fdf4'};border:1px solid ${pend ? '#fde68a' : '#bbf7d0'};font-size:12px;color:${pend ? '#a16207' : '#15803d'}"><span>${pend ? PSM.ic('⏳', 'arena') : '✓'}</span><span style="flex:1;min-width:0;font-weight:800">${num}${pend ? ' · en proceso' : ''}</span><span style="color:#6b7280">${PSM.m(`${_facMSim(e.moneda)} ${e.total.toFixed(2)}`)}</span></div>`;
   }).join('') + '</div>';
 }
 function _facMRepaintFeed() { const el = document.getElementById('facm-feed'); if (el) el.innerHTML = _facMFeedHtml(); }
-function _facMReintentar(i) { const e = _facM._feed && _facM._feed[i]; if (!e) return; resTap(); resHap(8); _facMSend(e); }
+function _facMReintentar(i) { const e = _facM._feed && _facM._feed[i]; if (!e) return; resTap(); resHap(8); _anotarEnCurso(_facMSend(e)); }
 // EMISIÓN OPTIMISTA: libera el formulario al instante, el feed resuelve en 2º plano.
 function _facMEmitir() {
   const S = _facM;
@@ -2105,7 +2188,7 @@ function _facMEmitir() {
   const soloGratis = t.total <= 0 && t.gratis > 0;   // CPE 100% gratuito (transferencia gratuita SUNAT) — solo boleta
   if (!items.length || (t.total <= 0 && !soloGratis)) return _facMErr('Agrega al menos un servicio con monto');
   if (soloGratis && S.tipo === 1) return _facMErr('Una factura no puede ser 100% gratuita — usa boleta o agrega la línea cobrada');
-  if (items.some(it => !it.gratis && (Number(it.precio) || 0) <= 0)) return _facMErr('Hay un servicio a S/0 — marca 🎁 para cortesías');
+  if (items.some(it => !it.gratis && (Number(it.precio) || 0) <= 0)) return _facMErr('Hay un servicio a S/0 — márcalo como cortesía');
   if (!_facMPuede()) return _facMErr('Faltan requisitos SUNAT — revisa la lista');
   if (S.pagoTipo === 'mixto') { const p = _facMPagoMxCalc(t.total); if (!(p.ef > 0 && p.vi > 0)) return _facMErr('Mixto: reparte el total entre Efectivo y Virtual'); }
   if (S._emitCd && (window.performance.now() - S._emitCd) < 600) return;   // anti doble-toque
@@ -2129,7 +2212,7 @@ function _facMEmitir() {
   S.tipo = 2; S.export = false;   // vuelve a Boleta nacional — evita quedar Factura+Varios pulsando rojo tras emitir
   S.items = []; S.exonerado = false; S.pagoTipo = 'efectivo'; S.pagoEf = ''; S.pagoRec = true; S.q = ''; S.resultados = [];   // A3: NO re-poblar el paquete por defecto → el botón queda bloqueado hasta agregar un servicio (evita re-emitir un CPE real por doble toque)
   _facMRender();
-  _facMSend(entry);
+  _anotarEnCurso(_facMSend(entry));
 }
 async function _facMSend(entry) {
   entry.estado = 'enviando'; entry._err = null; _facMRepaintFeed();
@@ -2202,13 +2285,13 @@ function _facMRender() {
     return `<div class="facm-row" style="animation-delay:${i*40}ms;border:1px solid #f0e6e7;border-radius:13px;padding:11px;margin-bottom:9px;${anulada?'opacity:.55':''}">
       <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
         <div style="min-width:0"><div style="font-weight:800;font-size:13px;color:#3d0508;${anulada?'text-decoration:line-through':''}">${num} ${_facMChip(c)}</div><div style="font-size:11px;color:#9b6b6e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${_facEscM(c.cliente_nombre||'—')} · ${c.hora}</div></div>
-        <div style="font-weight:800;font-size:13px;color:#56070c;white-space:nowrap">${_facMSim(c.moneda)} ${(c.total||0)}</div>
+        <div style="font-weight:800;font-size:13px;color:#56070c;white-space:nowrap">${PSM.m(`${_facMSim(c.moneda)} ${(c.total||0)}`)}</div>
       </div>
-      ${pend?'<div style="margin-top:7px;font-size:11px;font-weight:700;color:#a16207;background:#fdf6ec;border-radius:7px;padding:4px 8px">⏳ Anulación en revisión por PS</div>':''}
+      ${pend?'<div style="margin-top:7px;font-size:11px;font-weight:700;color:#a16207;background:#fdf6ec;border-radius:7px;padding:4px 8px">' + PSM.ic('⏳', 'arena') + ' Anulación en revisión por PS</div>':''}
       ${anulada?'<div style="margin-top:7px;font-size:11px;font-weight:700;color:#9ca3af">Anulada</div>':`
       <div style="display:flex;gap:6px;margin-top:9px">
         <button onclick='_facMReenviar(${cj},this)' style="flex:1.6;padding:8px;border-radius:9px;border:none;background:#25D366;color:#fff;font-weight:800;font-size:12.5px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:6px"><i class="fab fa-whatsapp" style="font-size:15px"></i> Enviar</button>
-        ${detrM ? `<button onclick="_facMVoucher('${c.id}')" title="${vhas ? 'Voucher de detracción cargado — ver/cambiar' : 'Falta el voucher de detracción (12% BN) — subir'}" aria-label="Voucher de detracción" style="flex:0 0 auto;padding:8px 11px;border-radius:9px;border:1px solid ${vhas ? '#22c55e' : '#dc2626'};background:${vhas ? '#f0fdf4' : '#fef2f2'};color:${vhas ? '#15803d' : '#dc2626'};font-weight:800;font-size:14px;cursor:pointer${vhas ? '' : ';animation:facmVchPulse 1.5s ease-in-out infinite'}">🧾</button>` : ''}
+        ${detrM ? `<button onclick="_facMVoucher('${c.id}')" title="${vhas ? 'Voucher de detracción cargado — ver/cambiar' : 'Falta el voucher de detracción (12% BN) — subir'}" aria-label="Voucher de detracción" style="flex:0 0 auto;padding:8px 11px;border-radius:9px;border:1px solid ${vhas ? '#22c55e' : '#dc2626'};background:${vhas ? '#f0fdf4' : '#fef2f2'};color:${vhas ? '#15803d' : '#dc2626'};font-weight:800;font-size:14px;cursor:pointer${vhas ? '' : ';animation:facmVchPulse 1.5s ease-in-out infinite'}">${PSM.ic('🧾', 'ticket')}</button>` : ''}
         <button onclick="_facMAnularToggle('${c.id}')" style="flex:1;padding:8px;border-radius:9px;border:1px solid ${abierto?'#dc2626':'#f0c4c6'};background:${abierto?'#fef2f2':'#fff'};color:#dc2626;font-weight:800;font-size:12px;cursor:pointer">⊘ Anular</button>
       </div>
       ${abierto?`<div class="facm-expand" style="margin-top:8px"><input id="facm-anmot" placeholder="Motivo de la anulación…" value="${_facEscM(S._anularMotivo)}" style="width:100%;padding:9px;border:1px solid #f0c4c6;border-radius:9px;margin-bottom:6px;font-size:13px"><button onclick="_facMAnularEnviar('${c.id}')" style="width:100%;padding:9px;border-radius:9px;border:none;background:linear-gradient(135deg,#b91c1c,#7f1d1d);color:#fff;font-weight:800;font-size:13px">Enviar solicitud a PS</button><div style="font-size:10px;color:#9ca3af;margin-top:4px;text-align:center">No anula directo — un admin de PS revisa y aprueba.</div></div>`:''}`}
@@ -2228,6 +2311,7 @@ function _facMRender() {
     <div style="display:flex;align-items:center;gap:10px;margin-bottom:12px"><div style="width:38px;height:38px;border-radius:12px;background:linear-gradient(140deg,#7a1015,#56070c);display:flex;align-items:center;justify-content:center;box-shadow:0 4px 12px rgba(86,7,12,.3)"><span style="color:#e8b840;display:flex">${_FAC_ICON.replace('<svg ', '<svg width="21" height="21" ')}</span></div><div style="flex:1;font-weight:900;font-size:17px;color:#3d0508">Facturación</div><button onclick="cerrarBoletaMuelle()" style="font-size:24px;color:#9ca3af;background:none;border:none">×</button></div>
     <div style="display:flex;border-bottom:1px solid #f0e6e7;margin-bottom:14px">${tabBtn('emitir','Emitir')}${tabBtn('historial','Historial',histBadge)}</div>
     <div id="facm-tabbody" class="${bodyFade}">${S.tab === 'emitir' ? emitir : historial}</div>
+    ${PSM.firma()}
   </div>`;
 
   const g = id => ov.querySelector('#' + id);
@@ -2251,6 +2335,22 @@ function _resAutorChip(res) {
     return `<span class="text-[9px] text-gray-400 font-semibold whitespace-nowrap"><i class="fas fa-user-pen text-[8px] mr-0.5"></i>${mio ? 'por ti' : 'por ' + _resEsc(autor)}</span>`;
 }
 
+// Qué tour es, dónde se recoge y la nota para el muelle. Lo escribe quien vende el tour; en las reservas del muelle viene vacío.
+function _resTour(res) {
+    const t = k => String((res && res[k]) || '').trim();
+    const fila = (icono, txt, cls) => `<div class="flex items-start gap-1.5 ${cls}"><i class="fas ${icono} text-[10px] mt-[3px] shrink-0 w-3 text-center"></i><span class="min-w-0" style="overflow-wrap:anywhere">${_resEsc(txt)}</span></div>`;
+    const filas = (t('tour') ? fila('fa-ship', t('tour'), 'font-extrabold text-gray-800') : '')
+        + (t('recojo') ? fila('fa-map-marker-alt', 'Recojo: ' + t('recojo'), 'font-semibold text-gray-600') : '')
+        + (t('nota') ? fila('fa-info-circle', 'Nota: ' + t('nota'), 'font-semibold text-gray-600') : '');
+    return filas ? `<div class="res-tour mt-2 text-[13px] leading-snug space-y-1">${filas}</div>` : '';
+}
+
+function _ponerTour(id, id_reserva) {
+    const e = document.getElementById(id);
+    e.innerHTML = _resTour((window.reservasData || []).find(r => r.id === id_reserva));
+    e.className = e.innerHTML ? 'mb-4' : '';
+}
+
 // Tarjeta HOY · POR EMBARCAR (héroe = hora + familia, con CTA)
 function _resCardHoy(res) {
     let isSyncing   = res.id === 'Creando...';
@@ -2267,24 +2367,25 @@ function _resCardHoy(res) {
     let border = isAsignando ? 'border-green-400 bg-green-50' : isQueued ? 'border-amber-400 bg-amber-50' : isSyncing ? 'border-yellow-300 bg-yellow-50' : pasoHora ? 'border-amber-300 bg-amber-50' : 'border-blue-500 bg-white';
     let btnCls = (isSyncing || isAsignando) ? 'pointer-events-none ' + (isQueued ? 'bg-amber-400 text-white' : 'bg-green-400 text-white') : 'bg-green-500 text-white shadow-md shadow-green-500/20 hover:bg-green-600 border-green-600 active:scale-95';
     let btnIcon = isAsignando ? 'fa-ship fa-pulse' : isQueued ? 'fa-wifi' : isSyncing ? 'fa-sync-alt fa-spin' : 'fa-clipboard-check';
-    let btnText = isAsignando ? '¡Abordando!' : isQueued ? 'En cola 📶 — al reconectar' : isSyncing ? 'Registrando…' : 'Subir a lancha';
+    let btnText = isAsignando ? '¡Abordando!' : isQueued ? PSM.t('En cola 📶 — al reconectar') : isSyncing ? 'Registrando…' : 'Subir a lancha';
     return `<div class="${border} border border-l-[5px] rounded-2xl shadow-sm p-3.5 mb-2.5 card-enter relative overflow-hidden" data-res-id="${res.id}">
         ${isQueued ? '<div class="absolute top-2 right-3 text-[9px] text-amber-600 font-bold"><i class="fas fa-clock mr-1"></i>Pendiente de red</div>' : isSyncing ? '<div class="absolute top-2 right-3 text-[9px] text-yellow-600 font-bold"><i class="fas fa-satellite-dish mr-1 animate-ping"></i>Nube</div>' : ''}
         <div class="flex items-center gap-3">
             <div class="text-center shrink-0 ${pasoHora ? 'text-amber-600' : 'text-blue-600'}" style="min-width:64px">
                 <div class="font-black text-2xl leading-none">${_resEsc(hd.t)}${hd.ap ? `<span class="text-[10px] font-bold ml-0.5 align-top">${hd.ap}</span>` : ''}</div>
-                <div class="text-[8px] font-bold uppercase tracking-wider mt-1 ${pasoHora ? 'text-amber-500' : 'text-gray-400'}">${pasoHora ? '⚠ ya pasó' : 'reservó'}</div>
+                <div class="text-[8px] font-bold uppercase tracking-wider mt-1 ${pasoHora ? 'text-amber-500' : 'text-gray-400'}">${pasoHora ? PSM.ic('⚠', 'alerta') + ' ya pasó' : 'reservó'}</div>
             </div>
             <div class="flex-1 min-w-0">
                 <h3 class="font-extrabold text-gray-800 text-base leading-tight truncate">${_resEsc(res.cliente)}</h3>
                 <div class="flex items-center gap-2 mt-1 flex-wrap">
                     <span class="text-[10px] text-gray-600 font-bold"><i class="fas fa-users text-[9px] mr-0.5 text-blue-400"></i>${res.pax} PAX</span>
-                    ${res.monto ? `<span class="text-[10px] text-gray-500 font-bold">S/ ${res.monto}</span>` : ''}
+                    ${res.monto ? `<span class="text-[10px] text-gray-500 font-bold">${PSM.m(`S/ ${res.monto}`)}</span>` : ''}
                     <span class="text-[9px] text-gray-400 truncate"><i class="fas fa-building text-[8px] mr-0.5"></i>${_resEsc((res.contacto || '').replace('_', ' '))}</span>
                     ${_resAutorChip(res)}
                 </div>
             </div>
         </div>
+        ${_resTour(res)}
         <div class="flex mt-3 gap-2">
             <button class="flex-[2] py-2.5 rounded-xl text-sm font-bold transition border ${btnCls}" onclick="resTap();resHap(10);prepararAsignacion('${res.id}', '${clienteEsc}', '${res.pax}', '${contactoEsc}')"><i class="fas ${btnIcon} mr-1"></i>${btnText}</button>
             ${(!isSyncing && !isAsignando) ? `<button class="px-3 py-2.5 rounded-xl text-[11px] font-bold bg-purple-100 text-purple-700 border border-purple-200 hover:bg-purple-200 transition active:scale-95" onclick="resTap();resHap(10);abrirPaseDesdeReserva('${res.id}', '${clienteEsc}', '${res.pax}', '${contactoEsc}')"><i class="fas fa-share-square mr-1"></i>Pasar</button>` : ''}
@@ -2321,6 +2422,7 @@ function _resCardFutura(res, vencida) {
         <div class="flex-1 min-w-0">
             <div class="font-bold ${vencida ? 'text-gray-500' : 'text-gray-800'} text-sm truncate">${_resEsc(res.cliente)}</div>
             <div class="text-[9px] text-gray-400">${res.pax} PAX${res.monto ? ' · S/ ' + res.monto : ''} · ${_resEsc((res.contacto || '').replace('_', ' '))}</div>
+            ${_resTour(res)}
         </div>
         ${vencida ? '<span class="text-[9px] font-bold text-amber-600 shrink-0">vencida</span>' : ''}
     </div>`;
@@ -2360,20 +2462,21 @@ function renderReservas(reservas) {
     vencidas.sort((a, b) => _resFechaISO(b.fecha).localeCompare(_resFechaISO(a.fecha)));
 
     const vOpen = !!window._resVencidasOpen;
+    const tour = r => [r.tour, r.recojo, r.nota].join('|');
     const fp = JSON.stringify({
-        a: hoyPend.map(r => `${r.id}|${r._asignando ? 1 : 0}|${r.id === 'Creando...' ? 1 : 0}|${r._queued ? 1 : 0}|${r.pax}|${r.cliente}|${r.hora || ''}`),
+        a: hoyPend.map(r => `${r.id}|${r._asignando ? 1 : 0}|${r.id === 'Creando...' ? 1 : 0}|${r._queued ? 1 : 0}|${r.pax}|${r.cliente}|${r.hora || ''}|${tour(r)}`),
         b: hoyDone.map(r => `${r.id}|${r.estado}|${r.cliente}|${r.hora || ''}`),
-        c: futuras.map(r => `${r.id}|${r.cliente}|${r.hora || ''}|${r.pax}|${_resFechaISO(r.fecha)}`),
-        d: vencidas.map(r => r.id), v: vOpen
+        c: futuras.map(r => `${r.id}|${r.cliente}|${r.hora || ''}|${r.pax}|${_resFechaISO(r.fecha)}|${tour(r)}`),
+        d: vencidas.map(r => `${r.id}|${tour(r)}`), v: vOpen
     });
     if (container._fp === fp) return;
     container._fp = fp;
 
     let html = '';
     // ── SECCIÓN: RESERVAS DE HOY ──
-    html += _resHeader('🛟', 'Reservas de hoy', `${hoyPend.length} por embarcar${hoyDone.length ? ' · ' + hoyDone.length + ' listas' : ''}`);
+    html += _resHeader(PSM.ic('🛟', 'salvavidas'), 'Reservas de hoy', `${hoyPend.length} por embarcar${hoyDone.length ? ' · ' + hoyDone.length + ' listas' : ''}`);
     if (!hoyPend.length && !hoyDone.length) {
-        html += `<div class="text-center py-6 text-gray-400 text-sm"><i class="fas fa-water text-2xl mb-2 block opacity-30"></i>Nadie por embarcar hoy 🌊</div>`;
+        html += `<div class="text-center py-6 text-gray-400 text-sm"><i class="fas fa-water text-2xl mb-2 block opacity-30"></i>${PSM.t('Nadie por embarcar hoy 🌊')}</div>`;
     } else {
         html += hoyPend.map(_resCardHoy).join('');
         if (!hoyPend.length && hoyDone.length) html += `<div class="text-center py-3 text-emerald-500 text-xs font-bold">✓ ¡Todos embarcados!</div>`;
@@ -2384,7 +2487,7 @@ function renderReservas(reservas) {
     }
     // ── SECCIÓN: MIS RESERVAS A FUTURO ──
     html += `<div class="mt-5">`;
-    html += _resHeader('🗓', 'Reservas a futuro', futuras.length ? `${futuras.length} · registradas ✓` : '');
+    html += _resHeader(PSM.ic('🗓', 'calendario'), 'Reservas a futuro', futuras.length ? `${futuras.length} · registradas ✓` : '');
     if (!futuras.length) {
         html += `<div class="text-center py-5 text-gray-400 text-xs">No hay reservas a futuro registradas.</div>`;
     } else {
@@ -2440,13 +2543,13 @@ function renderCaja(caja) {
     let CATS_SALIDA  = ['Pagos', 'Pago_Comisionado', 'Pago Comisionado', 'Retiro_Jefatura', 'Retiro a Jefatura', 'Pago Agencia'];
 
     const _METODO_BADGE = {
-        'Efectivo':      ['💵', 'bg-green-100 text-green-700'],
-        'Transferencia': ['🏦', 'bg-blue-100 text-blue-700'],
-        'Yape':          ['📱', 'bg-violet-100 text-violet-700'],
-        'Plin':          ['📲', 'bg-teal-100 text-teal-700'],
-        'Tarjeta':       ['💳', 'bg-indigo-100 text-indigo-700'],
-        'Pase_Canje':    ['🤝', 'bg-purple-100 text-purple-700'],
-        'Pase / Canje':  ['🤝', 'bg-purple-100 text-purple-700'],
+        'Efectivo':      [PSM.ic('💵', 'billete'), 'bg-green-100 text-green-700'],
+        'Transferencia': [PSM.ic('🏦', 'banco'), 'bg-blue-100 text-blue-700'],
+        'Yape':          [PSM.ic('📱', 'celular'), 'bg-violet-100 text-violet-700'],
+        'Plin':          [PSM.ic('📲', 'celular'), 'bg-teal-100 text-teal-700'],
+        'Tarjeta':       [PSM.ic('💳', 'tarjeta'), 'bg-indigo-100 text-indigo-700'],
+        'Pase_Canje':    [PSM.ic('🤝', 'manos'), 'bg-purple-100 text-purple-700'],
+        'Pase / Canje':  [PSM.ic('🤝', 'manos'), 'bg-purple-100 text-purple-700'],
     };
     let historialHtml = txHoy.map(c => {
         let monto = parseFloat(c.monto) || 0;
@@ -2462,7 +2565,7 @@ function renderCaja(caja) {
         if (!isPase) { if (esIngreso) ingresos += monto; else if (esSalida) salidas += monto; }
 
         let colorText = isPase ? 'text-purple-600' : (esIngreso ? 'text-green-600' : 'text-red-600');
-        let signo     = isPase ? '🤝' : (esIngreso ? '+' : '-');
+        let signo     = isPase ? PSM.ic('🤝', 'manos') : (esIngreso ? '+' : '-');
         let dotColor  = isPase ? 'text-purple-400' : (esIngreso ? 'text-green-400' : 'text-red-400');
         let hora      = c.timestamp ? new Date(c.timestamp).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}) : '—';
 
@@ -2487,7 +2590,7 @@ function renderCaja(caja) {
 
         // ── Badge método de pago ─────────────────────────────────────────────
         let metodo = c.metodo_pago || 'Efectivo';
-        let [metIco, metCls] = _METODO_BADGE[metodo] || ['💰', 'bg-gray-100 text-gray-600'];
+        let [metIco, metCls] = _METODO_BADGE[metodo] || [PSM.ic('💰', 'billete'), 'bg-gray-100 text-gray-600'];
         let metodoBadge = `<span class="inline-flex items-center gap-0.5 text-[9px] font-black px-1.5 py-0.5 rounded ${metCls} ml-1">${metIco} ${metodo.replace('_', ' ')}</span>`;
 
         let syncDot = c._queued
@@ -2505,7 +2608,7 @@ function renderCaja(caja) {
                 </span>
                 <span class="text-[10px] text-gray-400 font-bold">${hora}${subLabel ? ' · ' + subLabel : ''} · ${c.operador||''}</span>
             </div>
-            <span class="font-black text-sm ${colorText} shrink-0">${signo} S/${monto.toFixed(2)}</span>
+            <span class="font-black text-sm ${colorText} shrink-0">${signo} ${PSM.m(`S/${monto.toFixed(2)}`)}</span>
         </div>`;
     }).join('') || `<div class="text-center p-6 text-gray-400 text-sm font-bold">${_soloMia ? 'No registraste cobros ni pagos hoy.' : 'No hay movimientos hoy.'}</div>`;
 
@@ -2673,10 +2776,10 @@ function renderCaja(caja) {
                     let pendColor = pendiente > 0 ? 'text-red-600' : 'text-green-600';
                     let pendIcon  = pendiente > 0 ? '' : '<i class="fas fa-check-circle mr-1"></i>';
                     return `<tr class="hover:bg-gray-50 cursor-pointer" onclick="abrirModalCaja('salida', { id_contacto: '', nombre_contacto: '${nombre.replace(/'/g,"\\'")}' })">
-                        <td class="py-2.5 px-3 font-bold text-gray-800 uppercase text-[10px]">${nombre}<br><span class="text-gray-400 font-normal normal-case">${d.pax} pax · cobrado S/${d.cobrado.toFixed(2)}</span></td>
-                        <td class="py-2 px-2 text-right font-bold text-orange-600">S/${d.comision.toFixed(2)}</td>
-                        <td class="py-2 px-2 text-right text-green-600 font-bold">S/${pagado.toFixed(2)}</td>
-                        <td class="py-2 px-2 text-right font-black ${pendColor}">${pendIcon}S/${pendiente.toFixed(2)}</td>
+                        <td class="py-2.5 px-3 font-bold text-gray-800 uppercase text-[10px]">${nombre}<br><span class="text-gray-400 font-normal normal-case">${d.pax} pax · cobrado ${PSM.m(`S/${d.cobrado.toFixed(2)}`)}</span></td>
+                        <td class="py-2 px-2 text-right font-bold text-orange-600">${PSM.m(`S/${d.comision.toFixed(2)}`)}</td>
+                        <td class="py-2 px-2 text-right text-green-600 font-bold">${PSM.m(`S/${pagado.toFixed(2)}`)}</td>
+                        <td class="py-2 px-2 text-right font-black ${pendColor}">${pendIcon}${PSM.m(`S/${pendiente.toFixed(2)}`)}</td>
                     </tr>`;
                 }).join('')}
                 </tbody>
@@ -2688,15 +2791,15 @@ function renderCaja(caja) {
         <div class="grid grid-cols-3 gap-2 mb-3">
             <div class="bg-orange-50 border border-orange-200 rounded-xl p-2.5 text-center">
                 <p class="text-[8px] font-bold text-orange-600 uppercase tracking-wide">A pagar</p>
-                <p class="font-black text-orange-700 text-base">S/${totalDebe.toFixed(2)}</p>
+                <p class="font-black text-orange-700 text-base">${PSM.m(`S/${totalDebe.toFixed(2)}`)}</p>
             </div>
             <div class="bg-green-50 border border-green-200 rounded-xl p-2.5 text-center">
                 <p class="text-[8px] font-bold text-green-600 uppercase tracking-wide">Pagado</p>
-                <p class="font-black text-green-700 text-base">S/${totalPagado.toFixed(2)}</p>
+                <p class="font-black text-green-700 text-base">${PSM.m(`S/${totalPagado.toFixed(2)}`)}</p>
             </div>
             <div class="bg-${totalPendiente>0?'red':'gray'}-50 border border-${totalPendiente>0?'red':'gray'}-200 rounded-xl p-2.5 text-center">
                 <p class="text-[8px] font-bold text-${totalPendiente>0?'red':'gray'}-600 uppercase tracking-wide">Pendiente</p>
-                <p class="font-black text-${totalPendiente>0?'red-600':'gray-500'} text-base">S/${totalPendiente.toFixed(2)}</p>
+                <p class="font-black text-${totalPendiente>0?'red-600':'gray-500'} text-base">${PSM.m(`S/${totalPendiente.toFixed(2)}`)}</p>
             </div>
         </div>` : '';
 
@@ -2727,10 +2830,10 @@ function renderCaja(caja) {
         hPanel.innerHTML = `
         <div class="bg-[#56070c] rounded-t-2xl p-4 text-white">
             <p class="text-[9px] font-bold uppercase tracking-widest opacity-70 mb-1">${_soloMia ? 'Mi caja · ' + myOpName : 'Balance del turno · todos'}</p>
-            <p class="text-3xl font-black">S/ ${saldo.toFixed(2)}</p>
+            <p class="text-3xl font-black">${PSM.m(`S/ ${saldo.toFixed(2)}`)}</p>
             <div class="flex justify-between mt-2 text-xs opacity-80">
-                <span>+ S/${ingresos.toFixed(2)} entradas</span>
-                <span>- S/${salidas.toFixed(2)} salidas</span>
+                <span>+ ${PSM.m(`S/${ingresos.toFixed(2)}`)} entradas</span>
+                <span>- ${PSM.m(`S/${salidas.toFixed(2)}`)} salidas</span>
             </div>
         </div>
         <div class="divide-y divide-gray-100">${historialHtml}</div>`;
@@ -2851,8 +2954,8 @@ function confirmarAbrirBote() {
     let id_capitan = selectCap.value;
     let id_guia = selectGuia.value;
     
-    if(!id_bote) return alert("❌ Selecciona la lancha a operar.");
-    if(!id_capitan) return alert("❌ Selecciona el Capitán.");
+    if(!id_bote) return alert(PSM.t("❌ Selecciona la lancha a operar."));
+    if(!id_capitan) return alert(PSM.t("❌ Selecciona el Capitán."));
     
     // Optimistic UI para Lanchas
     let boteNombreRaw = selectBote.options[selectBote.selectedIndex].text;
@@ -2909,7 +3012,7 @@ function confirmarLlegada(id_op) {
     bs.innerHTML = `<div style="background:white;border-radius:24px 24px 0 0;padding:24px;width:100%;box-shadow:0 -20px 60px rgba(0,0,0,.2);">
         <div style="width:40px;height:4px;background:#e5e7eb;border-radius:4px;margin:0 auto 20px;"></div>
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
-            <div style="width:48px;height:48px;background:#f0fdf4;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;">🏁</div>
+            <div style="width:48px;height:48px;background:#f0fdf4;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;">${PSM.ic('🏁', 'bandera')}</div>
             <div><strong style="font-size:17px;color:#111;">Confirmar Llegada</strong><br><span style="font-size:12px;color:#6b7280;">${op.bote} · ${totalPax} PAX</span></div>
         </div>
         <p style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:12px;padding:10px 14px;margin-bottom:16px;">
@@ -2917,8 +3020,9 @@ function confirmarLlegada(id_op) {
         </p>
         <div style="display:flex;gap:10px;">
             <button onclick="document.getElementById('_llegada-bs').remove()" style="flex:1;background:#f3f4f6;color:#374151;font-weight:700;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">Cancelar</button>
-            <button onclick="document.getElementById('_llegada-bs').remove();_ejecutarConfirmarLlegada('${id_op}')" style="flex:2;background:#059669;color:white;font-weight:900;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">✅ Confirmar Llegada</button>
+            <button onclick="document.getElementById('_llegada-bs').remove();_ejecutarConfirmarLlegada('${id_op}')" style="flex:2;background:#059669;color:white;font-weight:900;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">${PSM.ic('✅', 'ok')} Confirmar Llegada</button>
         </div>
+        ${PSM.firma()}
     </div>`;
     document.body.appendChild(bs);
     bs.addEventListener('click', e => { if (e.target === bs) bs.remove(); });
@@ -2953,7 +3057,7 @@ function confirmarAnularOp(id_op) {
     bs.innerHTML = `<div style="background:white;border-radius:24px 24px 0 0;padding:24px;width:100%;box-shadow:0 -20px 60px rgba(0,0,0,.2);">
         <div style="width:40px;height:4px;background:#e5e7eb;border-radius:4px;margin:0 auto 20px;"></div>
         <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;">
-            <div style="width:48px;height:48px;background:#fef2f2;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;">🚫</div>
+            <div style="width:48px;height:48px;background:#fef2f2;border-radius:16px;display:flex;align-items:center;justify-content:center;font-size:22px;">${PSM.ic('🚫', 'prohibido')}</div>
             <div><strong style="font-size:17px;color:#111;">Anular Operación</strong><br><span style="font-size:12px;color:#6b7280;">${op.bote} · ${id_op}</span></div>
         </div>
         <p style="font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fcd34d;border-radius:12px;padding:10px 14px;margin-bottom:16px;">
@@ -2961,8 +3065,9 @@ function confirmarAnularOp(id_op) {
         </p>
         <div style="display:flex;gap:10px;">
             <button onclick="document.getElementById('_anular-op-bs').remove()" style="flex:1;background:#f3f4f6;color:#374151;font-weight:700;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">Cancelar</button>
-            <button onclick="document.getElementById('_anular-op-bs').remove();_ejecutarAnularOp('${id_op}')" style="flex:2;background:#dc2626;color:white;font-weight:900;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">🚫 Confirmar Anulación</button>
+            <button onclick="document.getElementById('_anular-op-bs').remove();_ejecutarAnularOp('${id_op}')" style="flex:2;background:#dc2626;color:white;font-weight:900;border:none;padding:14px;border-radius:14px;font-size:14px;cursor:pointer;">${PSM.ic('🚫', 'prohibido')} Confirmar Anulación</button>
         </div>
+        ${PSM.firma()}
     </div>`;
     document.body.appendChild(bs);
     bs.addEventListener('click', e => { if (e.target === bs) bs.remove(); });
@@ -3022,13 +3127,20 @@ function _calcPagoEstado(m) {
     }
     let totalACobrar = (parseFloat(m.monto) || 0) + adicionalesSum;
     let totalPagado  = (window.cajaData || [])
-        .filter(c => c.id_movimiento && c.id_movimiento === m.id)
+        .filter(c => c.id_movimiento && c.id_movimiento === m.id && !c._queued && !_sinBase(c))
         .reduce((sum, c) => sum + (parseFloat(c.monto) || 0), 0);
+    // Un cobro suyo salió de este celular y la base aún no lo confirma: no se cuenta como pagado, pero no se debe cobrar otra vez
+    let sinSubir = _sinSubir(m.id);
+    if (sinSubir > 0) return { cobrable: true, estado: 'sin_subir', totalACobrar, totalPagado, pendiente: 0, sinSubir };
     let pendiente = Math.max(0, totalACobrar - totalPagado);
     let estado = totalPagado <= 0 ? 'por_cobrar'
                : pendiente > 0.005 ? 'pagado_parcial'
                : 'pagado_completo';
     return { cobrable: true, estado, totalACobrar, totalPagado, pendiente };
+}
+
+function _sinSubirHTML(monto, que) {
+    return `<div class="cobro-sin-subir mt-2 w-full text-center text-[11px] font-bold text-amber-700 bg-amber-100 border border-amber-300 rounded-xl py-2 px-2">${PSM.ic('⏳', 'arena')} ${que || 'Cobro'} sin subir · ${PSM.m(`S/ ${monto.toFixed(2)}`)}</div>`;
 }
 
 function _tipoBadgeHTML(tipo) {
@@ -3052,8 +3164,8 @@ function _itemManifiestoFP(m) {
     let isSyncing  = !!m._syncing || (m.id && m.id.startsWith('temp-'));
     let isSelected = !isSyncing && window.editandoMovId === m.id;
     let opEstado   = window._gestionOpEstado || 'Abierta';
-    let pagoSt     = _calcPagoEstado(m).estado;
-    return `${m.id}|${isSyncing?1:0}|${isSelected?1:0}|${m.pax}|${m.monto}|${m.adicionales||''}|${opEstado}|${pagoSt}`;
+    let pago       = _calcPagoEstado(m);
+    return `${m.id}|${isSyncing?1:0}|${isSelected?1:0}|${m.pax}|${m.monto}|${m.adicionales||''}|${opEstado}|${pago.estado}|${pago.pendiente.toFixed(2)}|${_sinSubir(m.id)}`;
 }
 
 function _itemManifiestoHTML(m) {
@@ -3078,7 +3190,7 @@ function _itemManifiestoHTML(m) {
         bgClass = 'bg-white'; borderClass = 'border-gray-200';
     } else if (pagoEstado === 'pagado_completo') {
         bgClass = 'bg-green-50'; borderClass = 'border-green-300';
-    } else if (pagoEstado === 'pagado_parcial') {
+    } else if (pagoEstado === 'pagado_parcial' || pagoEstado === 'sin_subir') {
         bgClass = 'bg-amber-50'; borderClass = 'border-amber-300';
     } else { // por_cobrar
         bgClass = 'bg-red-50'; borderClass = 'border-red-200';
@@ -3092,10 +3204,12 @@ function _itemManifiestoHTML(m) {
 
     // ── Botón Cobrar (siempre visible para ítems cobrables no completamente pagados) ──
     let cobrarBtn = '';
-    if (cobrable && pagoEstado !== 'pagado_completo' && !isSyncing) {
+    if (pagoEstado === 'sin_subir') {
+        cobrarBtn = _sinSubirHTML(pagoInfo.sinSubir);
+    } else if (cobrable && pagoEstado !== 'pagado_completo' && !isSyncing) {
         let etiquetaMonto = pagoEstado === 'pagado_parcial'
-            ? `<span class="bg-white/25 border border-white/30 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full ml-1">Pend. S/${pendiente.toFixed(2)}</span>`
-            : `S/ ${totalACobrar.toFixed(2)}`;
+            ? `<span class="bg-white/25 border border-white/30 text-white text-[9px] font-black px-1.5 py-0.5 rounded-full ml-1">Pend. ${PSM.m(`S/${pendiente.toFixed(2)}`)}</span>`
+            : `${PSM.m(`S/ ${totalACobrar.toFixed(2)}`)}`;
         cobrarBtn = `
         <button class="cobrar-btn-appear mt-2 w-full bg-green-500 text-white text-[11px] font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition hover:bg-green-600 active:scale-95 shadow-sm"
             onclick="abrirModalCaja('cobro_directo', { id_operacion: document.getElementById('hidden-gestion-op').value, id_contacto: '${m.contacto}', nombre_contacto: '${(m.nombreContacto||m.contacto||'').replace(/'/g,"\\'")}', monto: ${m.monto||0}, monto_adicionales: ${adicionalesSum.toFixed(2)}, detalle_adicionales: '${(m.adicionales||'').replace(/'/g,"\\'")}', id_mov: '${m.id}', pendiente: ${pendiente.toFixed(2)}, bloqueado: true }); event.stopPropagation();">
@@ -3104,7 +3218,7 @@ function _itemManifiestoHTML(m) {
             Cobrar ${etiquetaMonto}
         </button>`;
     } else if (cobrable && pagoEstado === 'pagado_completo') {
-        cobrarBtn = `<div class="mt-2 flex items-center justify-center gap-1 text-[10px] font-black text-green-700"><i class="fas fa-check-circle"></i> Pagado S/ ${totalACobrar.toFixed(2)}</div>`;
+        cobrarBtn = `<div class="mt-2 flex items-center justify-center gap-1 text-[10px] font-black text-green-700"><i class="fas fa-check-circle"></i> Pagado ${PSM.m(`S/ ${totalACobrar.toFixed(2)}`)}</div>`;
     }
 
     // ── Adicionales: SIEMPRE visible en la card (como Cobrar), para cualquier movimiento cobrable ──
@@ -3112,7 +3226,7 @@ function _itemManifiestoHTML(m) {
     let adicionalesBtn = cobrable ? `
     <button class="mt-2 w-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px] font-bold py-2 rounded-xl flex items-center justify-center gap-1.5 transition hover:bg-amber-100 active:scale-95"
         onclick="abrirModalImpuestos('${m.id}', '${m.contacto}'); event.stopPropagation();">
-        <i class="fas fa-file-invoice-dollar text-[10px]"></i> ${adicionalesSum > 0 ? `Adicionales · +S/${adicionalesSum.toFixed(2)}` : 'Adicionales'}
+        <i class="fas fa-file-invoice-dollar text-[10px]"></i> ${adicionalesSum > 0 ? `Adicionales · +${PSM.m(`S/${adicionalesSum.toFixed(2)}`)}` : 'Adicionales'}
     </button>` : '';
     // ── Sub-botones de edición (solo al seleccionar Y op abierta): Pasar / borrar ──
     let subBtns = (isSelected && !isSyncing && !soloLectura) ? `
@@ -3129,9 +3243,9 @@ function _itemManifiestoHTML(m) {
         let montoBase    = parseFloat(m.monto || 0);
         let detalleAdics = (m.adicionales || '').replace(/'/g, "\\'");
         let detalleTitle = (m.adicionales || '').replace(/, /g, ' | ');
-        montoDisplay = `<span class="text-[10px] text-gray-500 block font-bold">S/ ${montoBase.toFixed(2)} <span class="inline-flex items-center gap-0.5 bg-amber-100 text-amber-700 border border-amber-300 text-[9px] font-black px-1 py-0.5 rounded ml-0.5 cursor-pointer active:bg-amber-200" title="${detalleTitle}" onclick="mostrarDetalleAdicionales('${detalleAdics}'); event.stopPropagation();">+${adicionalesSum.toFixed(2)} <i class='fas fa-info-circle text-[8px]'></i></span></span>`;
+        montoDisplay = `<span class="text-[10px] text-gray-500 block font-bold">${PSM.m(`S/ ${montoBase.toFixed(2)}`)} <span class="inline-flex items-center gap-0.5 bg-amber-100 text-amber-700 border border-amber-300 text-[9px] font-black px-1 py-0.5 rounded ml-0.5 cursor-pointer active:bg-amber-200" title="${detalleTitle}" onclick="mostrarDetalleAdicionales('${detalleAdics}'); event.stopPropagation();">+${adicionalesSum.toFixed(2)} <i class='fas fa-info-circle text-[8px]'></i></span></span>`;
     } else {
-        montoDisplay = `<span class="text-[10px] text-gray-500 block font-bold">S/ ${parseFloat(m.monto||0).toFixed(2)}</span>`;
+        montoDisplay = `<span class="text-[10px] text-gray-500 block font-bold">${PSM.m(`S/ ${parseFloat(m.monto||0).toFixed(2)}`)}</span>`;
     }
 
     let nombreMostrar = m.nombreContacto || m.contacto || '';
@@ -3191,7 +3305,7 @@ function _pickerContactoHTML(want, label) {
     return `<label class="text-[9px] font-bold text-gray-600 uppercase tracking-widest ml-1">${label}</label>
       <div class="relative">
         <input type="text" id="input-vd-contacto-buscar" data-want="${want}" data-precio="${showP?1:0}" autocomplete="off"
-          class="${_selectInputClass()}" placeholder="🔍 Escribe para buscar ${label.toLowerCase()}..."
+          class="${_selectInputClass()}" placeholder="${PSM.t('🔍 Escribe para buscar')} ${label.toLowerCase()}..."
           oninput="filtrarPickerContacto()" onfocus="filtrarPickerContacto()"
           onblur="setTimeout(function(){var l=document.getElementById('input-vd-contacto-lista');if(l)l.classList.add('hidden');},200)">
         <div id="input-vd-contacto-lista" class="hidden absolute z-40 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-52 overflow-y-auto"></div>
@@ -3211,7 +3325,7 @@ function filtrarPickerContacto() {
     let items = (window.contactosData || []).filter(c => normTipo(c.tipo).includes(want) && (!q || String(c.nombre || '').toLowerCase().includes(q))).slice(0, 40);
     if(!items.length) { lista.innerHTML = '<div class="px-3 py-2 text-[11px] text-gray-400">Sin resultados</div>'; lista.classList.remove('hidden'); return; }
     lista.innerHTML = items.map(c => `<div class="px-3 py-2 text-[11px] font-bold text-gray-800 hover:bg-blue-50 active:bg-blue-100 cursor-pointer border-b border-gray-50"
-        onmousedown="pickContacto('${c.id}', '${String(c.nombre).replace(/'/g, "\\'")}')">${c.nombre}${showP ? ` <span class="text-gray-400 font-normal">S/${c.precio}/pax</span>` : ''}</div>`).join('');
+        onmousedown="pickContacto('${c.id}', '${String(c.nombre).replace(/'/g, "\\'")}')">${c.nombre}${showP ? ` <span class="text-gray-400 font-normal">${PSM.m(`S/${c.precio}`)}/pax</span>` : ''}</div>`).join('');
     lista.classList.remove('hidden');
 }
 function pickContacto(id, nombre) {
@@ -3228,7 +3342,7 @@ function _pickerContactoCRMHTML(want, label) {
     return `<label class="text-[9px] font-bold text-gray-600 uppercase tracking-widest ml-1">${label}</label>
       <div class="relative">
         <input type="text" id="input-crm-contacto-buscar" data-want="${want}" data-precio="${showP?1:0}" autocomplete="off"
-          class="${_selectInputClass()}" placeholder="🔍 Escribe para buscar ${label.toLowerCase()}..."
+          class="${_selectInputClass()}" placeholder="${PSM.t('🔍 Escribe para buscar')} ${label.toLowerCase()}..."
           oninput="filtrarPickerContactoCRM()" onfocus="filtrarPickerContactoCRM()"
           onblur="setTimeout(function(){var l=document.getElementById('input-crm-contacto-lista');if(l)l.classList.add('hidden');},200)">
         <div id="input-crm-contacto-lista" class="hidden absolute z-40 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-52 overflow-y-auto"></div>
@@ -3248,7 +3362,7 @@ function filtrarPickerContactoCRM() {
     let items = (window.contactosData || []).filter(c => normTipo(c.tipo).includes(want) && (!q || String(c.nombre || '').toLowerCase().includes(q))).slice(0, 40);
     if(!items.length) { lista.innerHTML = '<div class="px-3 py-2 text-[11px] text-gray-400">Sin resultados</div>'; lista.classList.remove('hidden'); return; }
     lista.innerHTML = items.map(c => `<div class="px-3 py-2 text-[11px] font-bold text-gray-800 hover:bg-blue-50 active:bg-blue-100 cursor-pointer border-b border-gray-50"
-        onmousedown="pickContactoCRM('${c.id}', '${String(c.nombre).replace(/'/g, "\\'")}')">${c.nombre}${showP ? ` <span class="text-gray-400 font-normal">S/${c.precio}/pax</span>` : ''}</div>`).join('');
+        onmousedown="pickContactoCRM('${c.id}', '${String(c.nombre).replace(/'/g, "\\'")}')">${c.nombre}${showP ? ` <span class="text-gray-400 font-normal">${PSM.m(`S/${c.precio}`)}/pax</span>` : ''}</div>`).join('');
     lista.classList.remove('hidden');
 }
 function pickContactoCRM(id, nombre) {
@@ -3355,8 +3469,8 @@ function actualizarPrecioDefecto() {
                 let montoCobrado = parseFloat(precioInput.value) || 0;
                 let tarifaBase   = info.precio * pax;
                 let comision     = Math.max(0, montoCobrado - tarifaBase).toFixed(2);
-                document.getElementById('text-comision-monto').textContent = 'S/ ' + comision;
-                document.getElementById('text-comision-detalle').textContent = `S/${montoCobrado.toFixed(2)} cobrado − S/${tarifaBase.toFixed(2)} tarifa (S/${info.precio}×${pax})`;
+                document.getElementById('text-comision-monto').textContent = PSM.m('S/ ' + comision);
+                document.getElementById('text-comision-detalle').textContent = `${PSM.m(`S/${montoCobrado.toFixed(2)}`)} cobrado − ${PSM.m(`S/${tarifaBase.toFixed(2)}`)} tarifa (${PSM.m(`S/${info.precio}`)}×${pax})`;
                 comisionBox.classList.remove('hidden');
             }
         } else {
@@ -3377,7 +3491,7 @@ function resetFormularioVenta() {
     document.getElementById('titulo-form-venta').innerHTML = `<i class="fas fa-bolt text-yellow-500 text-sm mr-1"></i> Nuevo Embarque`;
     let btnSubmit = document.getElementById('btn-submit-venta');
     if(btnSubmit) {
-        btnSubmit.innerHTML = `<i class="fas fa-arrow-up mr-2 text-base"></i> Subir al Bote`;
+        btnSubmit.innerHTML = `<i class="fas fa-arrow-up mr-2 text-base"></i> ${PSM.n('Subir al Bote', 'Subir a lancha')}`;
         btnSubmit.className = "w-full mt-3 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-black p-3.5 rounded-xl shadow-lg transition flex items-center justify-center uppercase text-xs tracking-wider border border-blue-700";
         btnSubmit.disabled = false;
     }
@@ -3515,6 +3629,7 @@ function confirmarVentaDirecta() {
     let opIndex = window.operacionesData.findIndex(o => o.id === id_op);
     let newTempId = null; // para rollback en caso de error
     let requestedDelta = 0;
+    let movAntes = null;  // el embarque como estaba, para devolverlo si la base no acepta la edición
 
     if(opIndex !== -1) {
         let currentOp = window.operacionesData[opIndex];
@@ -3522,7 +3637,7 @@ function confirmarVentaDirecta() {
 
         // Guardia local de capacidad (la definitiva la tiene GAS)
         if(currentOp.ocupados + requestedDelta > currentOp.capacidad) {
-            mostrarToast(`❌ ¡Bote lleno! Solo quedan ${currentOp.capacidad - currentOp.ocupados} cupos.`, 'error');
+            mostrarToast(`❌ ¡${PSM.n('Bote lleno', 'Lancha llena')}! Solo quedan ${currentOp.capacidad - currentOp.ocupados} cupos.`, 'error');
             return;
         }
 
@@ -3530,7 +3645,7 @@ function confirmarVentaDirecta() {
         if(id_mov) {
             let movIndex = currentOp.manifiesto.findIndex(m => m.id === id_mov);
             if(movIndex !== -1) {
-                let movPrevio = currentOp.manifiesto[movIndex];
+                let movPrevio = movAntes = currentOp.manifiesto[movIndex];
                 currentOp.ocupados += requestedDelta;
                 currentOp.manifiesto[movIndex] = { id: id_mov, tipo: tipoOptimista, contacto: id_contacto_payload, nombreContacto: nombre_contacto_payload, pax, monto: parseFloat(precio).toFixed(2), estado: 'Embarcado', adicionales: movPrevio.adicionales || '', _syncing: true };
             }
@@ -3591,12 +3706,10 @@ function confirmarVentaDirecta() {
                     if(tIdx !== -1) { op.manifiesto.splice(tIdx, 1); op.ocupados -= requestedDelta; }
                 } else if(id_mov) {
                     let mIdx = op.manifiesto.findIndex(m => m.id === id_mov);
-                    if(mIdx !== -1) op.manifiesto[mIdx]._syncing = false;
+                    if(mIdx !== -1 && movAntes && op.manifiesto[mIdx]._syncing) { op.manifiesto[mIdx] = movAntes; op.ocupados -= requestedDelta; }
                 }
-                actualizarModalSiAbierto();
-                renderOperaciones(window.operacionesData);
             }
-            mostrarToast('❌ ' + (res.message || 'Error al registrar. Verifica el aforo.'), 'error');
+            _cambioRechazado(res, id_mov);
             return;
         }
 
@@ -3745,6 +3858,7 @@ function prepararAsignacion(id_reserva, cliente, pax, contacto) {
     document.getElementById('hidden-reserva-cliente').value = cliente;
     document.getElementById('text-pax').innerText = pax;
     document.getElementById('text-cliente').innerText = cliente;
+    _ponerTour('asignar-tour', id_reserva);
 
     let selectOp = document.getElementById('select-asignar-op');
     let hoyOp = getHoyLocal();
@@ -3753,7 +3867,7 @@ function prepararAsignacion(id_reserva, cliente, pax, contacto) {
     if(opsAbiertas.length === 0) {
         selectOp.innerHTML = '<option value="">No hay lanchas abiertas hoy</option>';
     } else {
-        selectOp.innerHTML = '<option value="">- Selecciona un lancha viva -</option>' +
+        selectOp.innerHTML = '<option value="">' + PSM.n('- Selecciona un lancha viva -', 'Elige una lancha') + '</option>' +
             opsAbiertas.map(op => `<option value="${op.id}">${op.bote} - ${op.ocupados}/${op.capacidad} PAX</option>`).join('');
     }
 
@@ -3764,7 +3878,7 @@ function confirmarAsignacion() {
     let pax          = document.getElementById('hidden-reserva-pax').value;
     let contacto     = document.getElementById('hidden-reserva-agencia').value;
     let id_operacion = document.getElementById('select-asignar-op').value.trim();
-    if(!id_operacion) return alert("❌ Selecciona a qué lancha subirán los pasajeros.");
+    if(!id_operacion) return alert(PSM.t("❌ Selecciona a qué lancha subirán los pasajeros."));
 
     let paxNum = parseInt(pax) || 1;
 
@@ -3777,6 +3891,7 @@ function confirmarAsignacion() {
     let tipoRaw       = contactInfo ? normTipo(contactInfo.tipo) : '';
     let tipoMovimiento = tipoRaw.includes('aliado')   ? 'Aliado(PaseIn)'  // normalizado: nunca 'Aliado' pelado (evita pases huérfanos)
                        : tipoRaw.includes('comision') ? 'Comisionado'
+                       : tipoRaw.includes('libre')    ? 'Libre'
                        : 'Agencia'; // default for Agencia or unknown
 
     // Para CON-00 (Libre/Varios) preservar el nombre de familia de la reserva
@@ -3941,17 +4056,18 @@ function abrirModalCaja(modo, opts = {}) {
         if (pendienteNum > 0 && pendienteNum < totalNum) {
             let pagadoNum = totalNum - pendienteNum;
             desc.innerHTML = opts.nombre_contacto
-                ? `Cobro a <strong>${opts.nombre_contacto}</strong><br><span class="text-[11px] text-gray-500">Total S/ ${totalNum.toFixed(2)} · Pagado S/ ${pagadoNum.toFixed(2)} · <span class="text-amber-600 font-black">Pendiente S/ ${pendienteNum.toFixed(2)}</span></span>`
+                ? `Cobro a <strong>${opts.nombre_contacto}</strong><br><span class="text-[11px] text-gray-500">Total ${PSM.m(`S/ ${totalNum.toFixed(2)}`)} · Pagado ${PSM.m(`S/ ${pagadoNum.toFixed(2)}`)} · <span class="text-amber-600 font-black">Pendiente ${PSM.m(`S/ ${pendienteNum.toFixed(2)}`)}</span></span>`
                 : 'Registrar cobro parcial.';
         } else if (adicNum > 0) {
             desc.innerHTML = opts.nombre_contacto
-                ? `Cobro a <strong>${opts.nombre_contacto}</strong><br><span class="text-[11px] text-gray-500">Base S/ ${baseNum.toFixed(2)} <span class="text-amber-600 font-black">+ Adicionales S/ ${adicNum.toFixed(2)}</span> = <span class="text-green-700 font-black">Total S/ ${totalNum.toFixed(2)}</span></span>`
+                ? `Cobro a <strong>${opts.nombre_contacto}</strong><br><span class="text-[11px] text-gray-500">Base ${PSM.m(`S/ ${baseNum.toFixed(2)}`)} <span class="text-amber-600 font-black">+ Adicionales ${PSM.m(`S/ ${adicNum.toFixed(2)}`)}</span> = <span class="text-green-700 font-black">Total ${PSM.m(`S/ ${totalNum.toFixed(2)}`)}</span></span>`
                 : 'Registrar cobro.';
         } else {
             desc.textContent = opts.nombre_contacto ? `Cobro a ${opts.nombre_contacto}` : 'Registrar cobro.';
         }
     }
 
+    if (PSM.on) catSel.querySelectorAll('option').forEach(o => { o.textContent = PSM.t(o.textContent); });
     onCajaCategoriaChange();
     // Pre-seleccionar contacto si viene en opts
     if (opts.id_contacto) {
@@ -3995,7 +4111,7 @@ function onCajaCategoriaChange() {
                 let pagado = (window.cajaData || []).some(c =>
                     (c.id_movimiento || '') === p.id && c.categoria === 'Pago Agencia'
                 );
-                if (pagado) return;
+                if (pagado || _sinSubir(p.id, 'Pago Agencia') > 0) return;
                 let monto = parseFloat(p.monto_comprado) || 0;
                 if (!(monto > 0)) return;
                 let agInfo = contactos.find(c => c.id === agId);
@@ -4006,13 +4122,13 @@ function onCajaCategoriaChange() {
             });
             if (deudas.length > 0) {
                 let grp = document.createElement('optgroup');
-                grp.label = '⚠️ Deudas pendientes hoy';
+                grp.label = PSM.t('⚠️ Deudas pendientes hoy');
                 deudas.forEach(d => {
                     let opt = document.createElement('option');
                     opt.value = d.agenciaNombre;
                     opt.dataset.id = d.agenciaId;
                     opt.dataset.paseIds = d.paseIds.join(',');
-                    opt.textContent = `${d.agenciaNombre} — Debe S/${d.pendiente.toFixed(2)}`;
+                    opt.textContent = `${d.agenciaNombre} — Debe ${PSM.m(`S/${d.pendiente.toFixed(2)}`)}`;
                     grp.appendChild(opt);
                 });
                 sel.appendChild(grp);
@@ -4021,7 +4137,7 @@ function onCajaCategoriaChange() {
             let restoAg = contactos.filter(c => normTipo(c.tipo).includes('agencia') && !deudaIds.has(c.id));
             if (restoAg.length > 0) {
                 let grp2 = document.createElement('optgroup');
-                grp2.label = '📋 Otras Agencias';
+                grp2.label = PSM.t('📋 Otras Agencias');
                 restoAg.forEach(c => {
                     let opt = document.createElement('option');
                     opt.value = c.nombre; opt.dataset.id = c.id;
@@ -4054,16 +4170,17 @@ function onCajaCategoriaChange() {
 
             if (hoyMovs.length > 0) {
                 let grpHoy = document.createElement('optgroup');
-                grpHoy.label = '💡 Ingresaron Hoy';
+                grpHoy.label = PSM.t('💡 Ingresaron Hoy');
                 hoyMovs.forEach(h => {
                     // Para Varios (CON-00*): solo sumar los movimientos de ESA familia específica
                     let isVarios = /^CON-00/i.test(h.contactoId);
-                    let totalPend = 0;
+                    let totalPend = 0, espera = 0;
                     (window.operacionesData || []).filter(op => op.fecha === _hoyFin).forEach(op => {
                         [...(op.manifiesto || []), ...(op.manifiesto_pasados || [])].forEach(m => {
                             if (m.contacto !== h.contactoId) return;
                             if (isVarios && m.nombreContacto !== h.nombreContacto) return;
                             totalPend += _calcPagoEstado(m).pendiente;
+                            espera += _sinSubir(m.id);
                         });
                     });
                     let opt = document.createElement('option');
@@ -4072,7 +4189,8 @@ function onCajaCategoriaChange() {
                     opt.dataset.nombreContacto = h.nombreContacto;
                     let cInfo = sinAliados.find(c => c.id === h.contactoId);
                     let tipoLabel = cInfo && cInfo.tipo ? ' · ' + cInfo.tipo : '';
-                    let pendLabel = totalPend > 0.01 ? ` 💳 Pend. S/${totalPend.toFixed(2)}` : ' ✓ Al día';
+                    let pendLabel = totalPend > 0.01 ? ` ${PSM.on ? '·' : '💳'} Pend. ${PSM.m(`S/${totalPend.toFixed(2)}`)}` : espera > 0 ? '' : ' ✓ Al día';
+                    if (espera > 0) pendLabel += ` · Cobro sin subir ${PSM.m(`S/${espera.toFixed(2)}`)}`;
                     opt.textContent = h.nombreContacto + tipoLabel + pendLabel;
                     grpHoy.appendChild(opt);
                 });
@@ -4083,7 +4201,7 @@ function onCajaCategoriaChange() {
             let resto = sinAliados.filter(c => !hoyIds.has(c.id));
             if (resto.length > 0) {
                 let grpResto = document.createElement('optgroup');
-                grpResto.label = '📋 Otros Contactos';
+                grpResto.label = PSM.t('📋 Otros Contactos');
                 resto.forEach(c => {
                     let opt = document.createElement('option');
                     opt.value = c.nombre; opt.dataset.id = c.id;
@@ -4173,7 +4291,15 @@ function confirmarCaja() {
 
     if (!monto || isNaN(monto) || parseFloat(monto) <= 0) { alert('Ingresa un monto válido.'); return; }
     if (cat === 'Varios' && !comentario) { alert('El campo "Comentarios" es obligatorio para movimientos varios.'); return; }
-    if (/^CON-00/i.test(idContacto) && !comentario) { alert('⚠️ Debes ingresar el nombre de la familia en Comentarios para identificar este cobro.'); return; }
+    if (/^CON-00/i.test(idContacto) && !comentario) { alert(PSM.t('⚠️ Debes ingresar el nombre de la familia en Comentarios para identificar este cobro.')); return; }
+
+    // Ya hay un cobro suyo esperando en este celular: el mismo embarque no se cobra otra vez; del mismo contacto, se pregunta
+    _esperaLeida = null;   // se relee el diario: pudo cambiarlo otra ventana de la app
+    if (idMovimiento && _sinSubir(idMovimiento, cat) > 0) { alert('Este embarque ya tiene un registro sin subir en este celular. Espera a que suba: no lo registres otra vez.'); return; }
+    if (cat === 'Cobro' && !idMovimiento && idContacto) {
+        const esp = _enEspera().filter(e => e.cat === 'Cobro' && e.contacto === idContacto && (!/^CON-00/i.test(idContacto) || e.comentario === comentario)).reduce((a, e) => a + e.monto, 0);
+        if (esp > 0 && !confirm(PSM.t('Ya hay S/ ' + esp.toFixed(2) + ' de este contacto sin subir en este celular.') + '\n\n¿Este es otro pago distinto?')) return;
+    }
 
     // Prefixar comentarios de Varios con [I] o [S] para identificar dirección
     if (cat === 'Varios') {
@@ -4192,7 +4318,8 @@ function confirmarCaja() {
         if (!window.cajaData) window.cajaData = [];
         let remaining = parseFloat(monto);
 
-        function enviarFifo(idMov, amount, foto_base64) {
+        const foto = fotoFile ? _prepararFotoCaja(fotoFile) : null;   // una sola vez para todos los pagos del reparto
+        function enviarFifo(idMov, amount) {
             let tId = 'temp-tx-' + Date.now() + '-' + Math.random().toString(36).slice(2);
             window.cajaData.unshift({
                 id: tId, id_operacion: idOp, id_contacto: idContacto,
@@ -4203,8 +4330,8 @@ function confirmarCaja() {
             fetchPostBg('registrar_transaccion', {
                 id_operacion: idOp, id_contacto: idContacto, id_movimiento: idMov,
                 categoria: cat, monto: amount, metodo_pago: metodo,
-                comentarios: comentario, foto_base64: foto_base64 || '', operador: myOpName, localId: tId
-            }).then(res => {
+                comentarios: comentario, foto_base64: '', operador: myOpName, localId: tId
+            }, foto).then(res => {
                 let idx = (window.cajaData || []).findIndex(c => c.id === tId);
                 if (idx !== -1) {
                     if (res && res.id_transaccion) window.cajaData[idx] = { ...window.cajaData[idx], id: res.id_transaccion, _syncing: true };
@@ -4212,6 +4339,7 @@ function confirmarCaja() {
                 }
                 renderCaja(window.cajaData);
                 actualizarModalSiAbierto();
+                _avisarCajaRechazada(res, cat, amount);
             }).catch(() => {
                 let idx = (window.cajaData || []).findIndex(c => c.id === tId);
                 if (idx !== -1) window.cajaData.splice(idx, 1);
@@ -4220,27 +4348,21 @@ function confirmarCaja() {
             });
         }
 
-        function distribuirFifo(foto_base64) {
+        function distribuirFifo() {
             for (let mov of pendMovs) {
                 if (remaining <= 0.005) break;
                 let amount = Math.min(remaining, mov.pendiente);
-                enviarFifo(mov.id_mov, amount, foto_base64);
+                enviarFifo(mov.id_mov, amount);
                 remaining -= amount;
             }
             // Sobrante sin id_movimiento (exceso de pago)
             if (remaining > 0.005) {
-                enviarFifo('', remaining, foto_base64);
+                enviarFifo('', remaining);
             }
         }
 
         cerrarSubModal('modal-caja');
-        if (fotoFile) {
-            let reader = new FileReader();
-            reader.onload = e => distribuirFifo(e.target.result);
-            reader.readAsDataURL(fotoFile);
-        } else {
-            distribuirFifo('');
-        }
+        distribuirFifo();
         renderCaja(window.cajaData);
         actualizarModalSiAbierto();
         return;
@@ -4277,7 +4399,7 @@ function confirmarCaja() {
         document.getElementById('modal-backdrop').classList.remove('hidden');
     }
 
-    function enviar(foto_base64) {
+    function enviar() {
         fetchPostBg('registrar_transaccion', {
             id_operacion:  idOp,
             id_contacto:   idContacto,
@@ -4286,10 +4408,10 @@ function confirmarCaja() {
             monto:         parseFloat(monto),
             metodo_pago:   metodo,
             comentarios:   comentario,
-            foto_base64:   foto_base64 || '',
+            foto_base64:   '',
             operador:      myOpName,
             localId:       tempId
-        }).then(res => {
+        }, fotoFile ? _prepararFotoCaja(fotoFile) : null).then(res => {
             let idx = (window.cajaData || []).findIndex(c => c.id === tempId);
             if (idx !== -1) {
                 if (res && res.id_transaccion) {
@@ -4306,6 +4428,7 @@ function confirmarCaja() {
             renderCaja(window.cajaData);
             if (modo === 'pago_agencia') renderOperaciones(window.operacionesData);
             if (idMovimiento) actualizarModalSiAbierto();
+            _avisarCajaRechazada(res, cat, monto);
             if (res && res.id_transaccion) setTimeout(fetchDashboardDataBg, 5000);
         }).catch(() => {
             // Error JS inesperado — rollback
@@ -4317,13 +4440,45 @@ function confirmarCaja() {
         });
     }
 
-    if (fotoFile) {
-        let reader = new FileReader();
-        reader.onload = e => enviar(e.target.result);
-        reader.readAsDataURL(fotoFile);
-    } else {
-        enviar('');
+    enviar();
+}
+
+// El registro entró, pero sin su foto: se dice cuál era y se pide conservarla. Se anota en el celular hasta que lo lean, por si cierran la app antes.
+const _SIN_FOTO_KEY = 'sot_sin_foto';
+let _sinFoto = [], _sinFotoT = 0;
+try { _sinFoto = JSON.parse(localStorage.getItem(_SIN_FOTO_KEY) || '[]') || []; } catch (e) {}
+const _sinFotoDichos = new Set(_sinFoto.map(x => x.id));
+function _sinFotoGuarda() { try { localStorage.setItem(_SIN_FOTO_KEY, JSON.stringify(_sinFoto)); } catch (e) {} }
+function _anotarSinFoto(p) {
+    if (_sinFotoDichos.has(p.localId)) return;
+    _sinFotoDichos.add(p.localId);
+    _sinFoto.push({ id: p.localId, t: (p.categoria || 'Registro') + ' de S/ ' + parseFloat(p.monto).toFixed(2) });
+    _sinFotoGuarda();
+    _avisarSinFoto(400);
+}
+function _avisarSinFoto(ms) {
+    clearTimeout(_sinFotoT);
+    _sinFotoT = setTimeout(() => {
+        if (!_sinFoto.length || document.visibilityState === 'hidden') return;   // al volver a la app se vuelve a llamar
+        const leidos = _sinFoto.slice();
+        alert(PSM.t('⚠️ Se guardó, pero SIN la foto del comprobante:') + '\n\n' + leidos.map(x => '• ' + x.t).join('\n') + '\n\nConserva la foto y avisa al administrador. No lo registres otra vez.');
+        setTimeout(() => { _sinFoto = _sinFoto.filter(x => !leidos.includes(x)); _sinFotoGuarda(); }, 2000);   // si cerraron la app sin leerlo, esto no corre
+    }, ms);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && _sinFoto.length) _avisarSinFoto(400); });
+document.addEventListener('DOMContentLoaded', () => { if (_sinFoto.length) _avisarSinFoto(2500); });
+
+// La base no aceptó el registro y ya salió de la pantalla: se dice cuál era y por qué. Queda abierto hasta que lo lean, porque es dinero.
+// Si la app no está a la vista, espera. Sale del diario recién después de leerlo; el que llegó tarde (res.tarde) se queda ahí, porque ya se había dicho que estaba guardado.
+function _avisarCajaRechazada(res, cat, monto) {
+    if (!res || res.status !== 'error') return;
+    if (document.visibilityState === 'hidden') {
+        document.addEventListener('visibilitychange', () => _avisarCajaRechazada(res, cat, monto), { once: true });
+        return;
     }
+    alert(PSM.t('⚠️ No se guardó: ' + cat + ' de S/ ' + parseFloat(monto).toFixed(2)) + '\n\n' + String(res.message || 'Error').replace(/^[A-Z_]+: /, '')
+        + (res.tarde ? '\n\nSigue en la barra roja de abajo, con su motivo. No lo registres otra vez: toma captura y avisa al administrador.' : ''));
+    if (res.qid && !res.tarde) setTimeout(() => _qRemove(res.qid), 2000);   // si cerraron la app con el aviso abierto, esto no corre y el registro sigue
 }
 
 function eliminarMovimiento(id_mov, pax) {
@@ -4394,7 +4549,7 @@ function abrirModalImpuestos(id_mov, contacto) {
         <div class="flex items-center justify-between ${hasQty ? 'bg-amber-50 border-amber-300' : 'bg-gray-50 border-gray-200'} border rounded-xl p-3 transition">
             <div>
                 <span class="text-sm font-bold text-gray-800">${imp.nombre}</span>
-                <span class="text-[11px] text-gray-500 block">S/ ${parseFloat(imp.monto).toFixed(2)} c/u${hasQty ? ` · <span class="text-amber-600 font-black">S/ ${existingMonto.toFixed(2)} cargado</span>` : ''}</span>
+                <span class="text-[11px] text-gray-500 block">${PSM.m(`S/ ${parseFloat(imp.monto).toFixed(2)}`)} c/u${hasQty ? ` · <span class="text-amber-600 font-black">${PSM.m(`S/ ${existingMonto.toFixed(2)}`)} cargado</span>` : ''}</span>
             </div>
             <div class="flex items-center space-x-2">
                 <button onclick="cambiarQtyImpuesto('${imp.id}', -1)" class="w-8 h-8 rounded-full bg-gray-200 text-gray-700 font-black text-base hover:bg-red-100 hover:text-red-600 transition flex items-center justify-center">−</button>
@@ -4407,7 +4562,7 @@ function abrirModalImpuestos(id_mov, contacto) {
 
     // Total inicial basado en adicionales existentes
     let initialTotal = Object.values(existingAdics).reduce((sum, v) => sum + v, 0);
-    document.getElementById('impuestos-total').textContent = 'S/ ' + initialTotal.toFixed(2);
+    document.getElementById('impuestos-total').textContent = PSM.m('S/ ' + initialTotal.toFixed(2));
     abrirModal('modal-impuestos');
 }
 
@@ -4421,7 +4576,7 @@ function cambiarQtyImpuesto(id, delta) {
     document.querySelectorAll('[id^="qty-imp-"]').forEach(e => {
         total += parseInt(e.textContent||0) * parseFloat(e.dataset.monto||0);
     });
-    document.getElementById('impuestos-total').textContent = 'S/ ' + total.toFixed(2);
+    document.getElementById('impuestos-total').textContent = PSM.m('S/ ' + total.toFixed(2));
 }
 
 function confirmarImpuestos() {
@@ -4485,11 +4640,12 @@ function confirmarDerivacion() {
     resetFormularioVenta();
 
     let opIndex = window.operacionesData.findIndex(o => o.id === id_op);
+    let movAntes = null;
     if(opIndex !== -1) {
         let op = window.operacionesData[opIndex];
         let movIndex = op.manifiesto.findIndex(m => m.id === id_mov);
         if(movIndex !== -1) {
-            let mov = op.manifiesto[movIndex];
+            let mov = movAntes = op.manifiesto[movIndex];
             let paxNum = parseInt(mov.pax) || 0;
             op.ocupados -= paxNum;
 
@@ -4516,7 +4672,13 @@ function confirmarDerivacion() {
     }
 
     fetchPostBg('derivar_pase', { id_mov, aliado, aliado_id, id_operacion_origen: id_op, operador: myOpName }).then(res => {
-        if(res.status === 'error') { alert(res.message); return; }
+        if(res.status === 'error') {
+            window.pasesExternosData = (window.pasesExternosData || []).filter(p => !(p.id === id_mov && p._syncing));
+            const op = window.operacionesData.find(o => o.id === id_op);
+            if (movAntes && op && !op.manifiesto.some(m => m.id === id_mov)) { op.manifiesto.unshift(movAntes); op.ocupados += parseInt(movAntes.pax) || 0; }
+            _cambioRechazado(res, id_mov);
+            return;
+        }
         clearTimeout(window._syncTimer);
         window._syncTimer = setTimeout(syncManifestBg, 3000);
     });
@@ -4549,7 +4711,7 @@ function iniciarAnularPase(id_mov, pax, nombreContacto) {
     // Lanchas abiertas hoy
     const hoy = getHoyLocal();
     const ops = (window.operacionesData || []).filter(op => op.estado === 'Abierta' && (op.fecha === hoy || !op.fecha));
-    const S = v => 'S/ ' + (parseFloat(v) || 0).toFixed(2);
+    const S = v => PSM.m('S/ ' + (parseFloat(v) || 0).toFixed(2));
     const oH = _escHtml(origen);           // texto visible
     const oA = _escArg(origen), idA = _escArg(id_mov);   // dentro de onclick
 
@@ -4595,7 +4757,7 @@ function iniciarAnularPase(id_mov, pax, nombreContacto) {
 
 // Paso de confirmación (dentro del mismo modal) antes de eliminar el pase.
 function eliminarPaseRegistro(id_mov, deuda, origen, absuelve) {
-    const S = 'S/ ' + (parseFloat(deuda) || 0).toFixed(2);
+    const S = PSM.m('S/ ' + (parseFloat(deuda) || 0).toFixed(2));
     const aviso = absuelve
         ? `Se cancelará este pase <b>y la deuda de ${_escHtml(origen)} por ${S} quedará absuelta</b> — ya no te deberá nada.`
         : `Se cancelará este pase (no genera deuda de cobro).`;
@@ -4640,13 +4802,13 @@ function confirmarAnularPase() {
     if (window._reasignandoPase) return;   // lock anti doble-tap (evita doble POST de reasignación)
     window._reasignandoPase = true;
     const restaurar = () => { try { fetchDashboardDataBg(); } catch (e) {} };
-    let p;
+    let p, paseAntes = null;
     try {
         cerrarSubModal('modal-anular-pase');
         // Optimista: quitar de pasesExternosData y reasignar en la op
         let idx = (window.pasesExternosData || []).findIndex(x => x.id === id_mov);
         if(idx !== -1) {
-            let pase = window.pasesExternosData.splice(idx, 1)[0];
+            let pase = paseAntes = window.pasesExternosData.splice(idx, 1)[0];
             let op = window.operacionesData.find(o => o.id === id_op);
             if(op) {
                 let paxNum = parseInt(pase.pax) || 0;
@@ -4662,8 +4824,12 @@ function confirmarAnularPase() {
     } catch (e) { window._reasignandoPase = false; restaurar(); return; }
     p.then(res => {
         if(res && res.status === 'error') {
-            mostrarToast('⚠️ ' + (res.message || 'No se pudo reasignar.'), 'error');
-            restaurar();   // el splice/manifiesto optimista se revierte al repoblar
+            if (paseAntes) {   // vuelve a la lista de pases y sale de la lancha
+                const op = window.operacionesData.find(o => o.id === id_op), i = op ? op.manifiesto.findIndex(m => m.id === id_mov) : -1;
+                if (i !== -1) { op.manifiesto.splice(i, 1); op.ocupados -= parseInt(paseAntes.pax) || 0; }
+                if (!(window.pasesExternosData || []).some(x => x.id === id_mov)) window.pasesExternosData = [paseAntes, ...(window.pasesExternosData || [])];
+            }
+            _cambioRechazado(res, id_mov);
             return;
         }
         mostrarToast(res && res.queued ? '⏳ Se reasignará al reconectar' : '✅ Pase anulado. Movimiento reasignado.', res && res.queued ? 'info' : 'success');
@@ -4701,7 +4867,7 @@ function onComprarAgenciaChange() {
     if (precio > 0 && pax > 0) {
         let calc = precio * pax;
         document.getElementById('comprar-monto').value = calc.toFixed(2);
-        ref.textContent = `Precio pax defecto S/${precio.toFixed(2)} × ${pax} PAX = S/${calc.toFixed(2)}`;
+        ref.textContent = `Precio pax defecto ${PSM.m(`S/${precio.toFixed(2)}`)} × ${pax} PAX = ${PSM.m(`S/${calc.toFixed(2)}`)}`;
         ref.classList.remove('hidden');
     } else {
         ref.classList.add('hidden');
@@ -4769,7 +4935,7 @@ function abrirDetalleCaja(id_tx) {
 
     let icono  = document.getElementById('detalle-caja-icono');
     let boxCat = document.getElementById('detalle-caja-cat');
-    let signo  = isPase ? '🤝' : (esIngreso ? '+' : '-');
+    let signo  = isPase ? PSM.t('🤝') : (esIngreso ? '+' : '-');
 
     if (isPase) {
         icono.className = 'w-16 h-16 rounded-full bg-purple-100 text-purple-600 flex items-center justify-center mx-auto mb-3 text-2xl shadow-inner';
@@ -4802,7 +4968,7 @@ function anularTransaccionCaja() {
 
     let monto = parseFloat(tx.monto).toFixed(2);
     let cat   = (tx.categoria || '').replace(/_/g, ' ');
-    if (!confirm(`¿Anular este registro?\n\n${cat} · S/ ${monto}\n\nEsta acción no se puede deshacer.`)) return;
+    if (!confirm(`¿Anular este registro?\n\n${cat} · ${PSM.m(`S/ ${monto}`)}\n\nEsta acción no se puede deshacer.`)) return;
 
     cerrarSubModal('modal-detalle-caja');
 
@@ -4878,17 +5044,70 @@ function _qWrite(q) {
     try { localStorage.setItem(_OFFLINE_Q_KEY, JSON.stringify(q)); window._qSinEspacio = false; }
     catch (e) { window._qSinEspacio = true; }
     try { _pintarCola(); } catch (e) {}
+    return !window._qSinEspacio;
 }
 function _qNuevoId() { return 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
-function _qAdd(action, payload) {
+// La foto que no cabe en el diario queda en _qFotos mientras la app siga abierta, y su registro lleva sinFoto
+const _qFotos = {};
+function _qSacaFoto(it) { _qFotos[it.qid] = it.payload.foto_base64; it.payload = { ...it.payload, foto_base64: '' }; it.sinFoto = true; }
+function _qPonFoto(qid, foto) {
+    const q = _qRead(), it = q.find(i => i.qid === qid);
+    if (!it) return;
+    it.payload = { ...it.payload, foto_base64: foto }; it.sinFoto = false;
+    if (!_qWrite(q)) { _qSacaFoto(it); _qWrite(q); }
+}
+// esperaFoto: la foto se está preparando; el registro se anota ya, sin ella
+function _qAdd(action, payload, esperaFoto) {
     const qid = _qNuevoId();
     const q = _qRead();
-    q.push({ qid, action, payload, ts: Date.now(), sid: _Q_SID, inflight: true, intentos: 0 });
-    _qWrite(q);
+    const it = { qid, action, payload, ts: Date.now(), sid: _Q_SID, inflight: true, intentos: 0, sinFoto: !!esperaFoto };
+    q.push(it);
+    // Una foto grande no cabe en la memoria del celular: se guarda el registro sin ella, que lo que no se puede perder es el dinero
+    // (si el espacio lo ocupan fotos de otros registros, salen esas, de la más nueva a la más vieja)
+    for (let i = q.length - 1, cupo = _qWrite(q); !cupo && i >= 0; i--) if (q[i].qid && q[i].payload && q[i].payload.foto_base64) { _qSacaFoto(q[i]); cupo = _qWrite(q); }
     return qid;
 }
-function _qRemove(qid) { const q = _qRead(); const n = q.filter(i => i.qid !== qid); if (n.length !== q.length) _qWrite(n); }
+function _qRemove(qid) { delete _qFotos[qid]; const q = _qRead(); const n = q.filter(i => i.qid !== qid); if (n.length !== q.length) _qWrite(n); }
 function _qPatch(qid, patch) { const q = _qRead(); const it = q.find(i => i.qid === qid); if (it) { Object.assign(it, patch); _qWrite(q); } }
+// NO_AUTH / sesión vencida = transitorio: se reintenta siempre, nunca se cuenta como rechazo
+function _qTransitorio(msg) { return /NO_AUTH|JWT|sesi[oó]n|token|Failed to fetch|Load failed|network|Tiempo/i.test(String(msg || '')); }
+// ── Cobros que la base aún no confirma, por embarque: los que se están enviando ahora y los que esperan señal. Sale del diario, donde se anotan ANTES de
+// enviarse, así que sigue ahí al refrescar o reabrir la app. Lo rechazado del todo ya no espera: ese embarque vuelve a lo que diga la base.
+// Se guarda leído porque el diario puede traer fotos. Si un cobro en envío no cupo en el diario, cuenta por su fila.
+var _esperaLeida = null, _esperaIds = null;
+function _enEspera() {
+    if (!_esperaLeida) {
+        const caja = _qRead().filter(i => i.action === 'registrar_transaccion' && i.payload);
+        _esperaIds = new Set(caja.map(i => i.payload.localId));
+        _esperaLeida = caja.filter(i => (i.intentos || 0) < _Q_MAX_INTENTOS_ERR).map(i => ({ mov: i.payload.id_movimiento || '', contacto: i.payload.id_contacto || '', cat: i.payload.categoria || 'Cobro', comentario: i.payload.comentarios || '', monto: parseFloat(i.payload.monto) || 0 }));
+    }
+    const sueltos = (window.cajaData || []).filter(c => c._syncing && _sinBase(c) && !_esperaIds.has(c.id));
+    return !sueltos.length ? _esperaLeida : [..._esperaLeida, ...sueltos.map(c => ({ mov: c.id_movimiento || '', contacto: c.id_contacto || '', cat: c.categoria || 'Cobro', comentario: c.comentarios || '', monto: parseFloat(c.monto) || 0 }))];
+}
+function _sinSubir(idMov, cat) { return !idMov ? 0 : _enEspera().filter(e => e.mov === idMov && (cat === 'Pago Agencia') === (e.cat === 'Pago Agencia')).reduce((a, e) => a + e.monto, 0); }
+function _esperaCambio() {   // el diario cambió: si cambió lo que espera, se repinta
+    const antes = _esperaLeida && JSON.stringify(_esperaLeida); _esperaLeida = null;
+    if (JSON.stringify(_enEspera()) !== antes && (window.operacionesData || []).length) setTimeout(() => { renderOperaciones(window.operacionesData); actualizarModalSiAbierto(); }, 0);
+}
+// La base lo confirmó: queda como pagado hasta la próxima lectura, y también en la copia guardada. Va ANTES de borrarlo del diario, para que en ningún
+// momento falte en los dos. Devuelve false si la copia no cupo: hay que repetirla con el diario ya vacío.
+function _cobroSubido(p, id) {
+    if (!id) return true;
+    window.cajaData = (window.cajaData || []).filter(c => c.id !== p.localId);
+    if (window.cajaData.some(c => c.id === id)) return _cacheCaja();
+    window.cajaData.unshift({ id, id_operacion: p.id_operacion, id_contacto: p.id_contacto, id_movimiento: p.id_movimiento, categoria: p.categoria, monto: parseFloat(p.monto), metodo_pago: p.metodo_pago, comentarios: p.comentarios, foto_url: '', operador: p.operador, timestamp: new Date().toISOString(), _syncing: true });
+    return _cacheCaja();
+}
+// Otra ventana de la app en este mismo celular cambió el diario: si ahí se confirmó un cobro, aquí también cuenta
+window.addEventListener('storage', e => {
+    if (e.key !== _OFFLINE_Q_KEY) return;
+    const antes = _enEspera().length;
+    _esperaLeida = null;
+    const menos = _enEspera().length < antes;
+    if (menos) try { window.cajaData = [...JSON.parse(localStorage.getItem(_CACHE_KEY)).caja.filter(c => !(window.cajaData || []).some(x => x.id === c.id)), ...(window.cajaData || [])]; } catch (e) {}
+    _pintarCola();
+    if (menos) { renderOperaciones(window.operacionesData || []); actualizarModalSiAbierto(); fetchDashboardData(); }
+});
 // Pendientes de subir = todo lo del diario que NO está en vuelo ahora mismo en esta sesión
 function _qPendientes() { return _qRead().filter(i => !(i.inflight && i.sid === _Q_SID)); }
 // compat: llamadas viejas
@@ -4907,14 +5126,21 @@ async function _processOfflineQueue(opts) {
         for (const item of lote) {
             if (!item.qid) item.qid = _qNuevoId();   // ítems de versiones viejas
             let res;
+            const p = item.payload || {}, llevaba = !!(item.sinFoto || p.foto_base64);
+            const foto = p.foto_base64 || _qFotos[item.qid] || '';
+            // Si la foto ya falló 3 veces y pasaron 10 minutos, se intenta una vez más y, si no sube, el dinero entra sin ella y se avisa
+            const foto_opcional = (item.fotoFallas || 0) >= 3 && Date.now() - item.ts > 600000;
             try {
-                res = await fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: item.action, payload: item.payload }), headers: {'Content-Type': 'text/plain;charset=utf-8'} }).then(r => r.json());
-            } catch (e) { sinRed++; break; }   // sigue sin red: no tiene sentido seguir intentando el resto ahora
+                res = await fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: item.action, payload: llevaba ? { ...p, foto_base64: foto, foto_opcional } : p }), headers: {'Content-Type': 'text/plain;charset=utf-8'} }).then(r => r.json());
+            } catch (e) {
+                sinRed++;
+                if (e && e._foto) { _qPatch(item.qid, { fotoFallas: (item.fotoFallas || 0) + 1 }); continue; }   // solo falló la foto: los demás no esperan por ella
+                break;
+            }   // sigue sin red: no tiene sentido seguir intentando el resto ahora
             const q = _qRead();
             const i = q.findIndex(x => x.qid === item.qid || (x.ts === item.ts && x.action === item.action && !x.qid));
             if (res && res.status === 'error') {
-                // NO_AUTH / sesión vencida = transitorio: se reintenta siempre, nunca se cuenta como rechazo
-                const transitorio = /NO_AUTH|JWT|sesi[oó]n|token|Failed to fetch|network|Tiempo/i.test(String(res.message || ''));
+                const transitorio = _qTransitorio(res.message);
                 if (i !== -1) {
                     q[i].qid = item.qid; q[i].inflight = false;
                     if (!transitorio) { q[i].intentos = (q[i].intentos || 0) + 1; q[i].error = String(res.message || 'Error').slice(0, 160); }
@@ -4922,7 +5148,11 @@ async function _processOfflineQueue(opts) {
                 }
                 conError++;
             } else {
+                const copia = item.action !== 'registrar_transaccion' || _cobroSubido(p, res && res.id_transaccion);
                 if (i !== -1) { q.splice(i, 1); _qWrite(q); }
+                delete _qFotos[item.qid];
+                if (!copia) _cacheCaja();
+                if (item.action === 'registrar_transaccion' && llevaba && (!foto || (res && res.sin_foto))) _anotarSinFoto(p);
                 enviados++;
             }
         }
@@ -4935,6 +5165,7 @@ async function _processOfflineQueue(opts) {
         (window.reservasData || []).forEach(r => { if (r._queued) delete r._queued; });
         try { renderReservas(window.reservasData || []); } catch (e) {}
         fetchDashboardDataBg();
+        syncManifestBg();   // con la lancha abierta, la de arriba no lee: esta sí
     }
     if (!_qPendientes().length) { if (enviados) mostrarToast('✅ Todo subido a la base de datos.', 'success'); }
     else if (opts.silencio) return;
@@ -4954,6 +5185,7 @@ window.addEventListener('beforeunload', (e) => {
 
 // Barra fija de "pendientes de subir" — visible SIEMPRE que haya algo en el diario (encima del lock de horario)
 function _pintarCola() {
+    _esperaCambio();
     const pend = _qPendientes();
     let bar = document.getElementById('cola-bar');
     if (!pend.length && !window._qSinEspacio) { if (bar) bar.remove(); window._colaAvisada = false; return; }
@@ -4965,7 +5197,7 @@ function _pintarCola() {
     }
     const conErr = pend.filter(i => i.error && (i.intentos || 0) >= _Q_MAX_INTENTOS_ERR).length;
     bar.style.background = conErr || window._qSinEspacio ? '#b91c1c' : '#c2410c';
-    bar.innerHTML = '<span style="font-size:20px">' + (conErr ? '⛔' : '⏳') + '</span><span style="flex:1">'
+    bar.innerHTML = '<span style="font-size:20px">' + (conErr ? PSM.ic('⛔', 'prohibido') : PSM.ic('⏳', 'arena')) + '</span><span style="flex:1">'
         + (window._qSinEspacio ? 'Memoria del celular llena: no se pudo guardar un registro. Avisa al administrador.'
            : (pend.length + ' registro' + (pend.length > 1 ? 's' : '') + ' SIN SUBIR a la base de datos. No cierres la app.'
               + (conErr ? '<br><small style="font-weight:600">' + conErr + ' con error — toca para ver</small>' : '<br><small style="font-weight:600">' + (navigator.onLine ? 'Subiendo…' : 'Sin señal: se suben solos al volver la conexión') + '</small>')))
@@ -4988,10 +5220,13 @@ function _verCola() {
 window._verCola = _verCola;
 document.addEventListener('DOMContentLoaded', () => setTimeout(_pintarCola, 500));
 
-function fetchPostBg(action, payload) {
+// fotoLista: promesa con la foto ya reducida (o null si no se pudo leer). El registro se anota sin esperarla.
+function fetchPostBg(action, payload, fotoLista) {
     pendingPostRequests++;
     window._lastPostAt = Date.now();
-    const qid = _qAdd(action, payload);   // al diario ANTES de enviar
+    const qid = _qAdd(action, payload, !!fotoLista);   // al diario ANTES de enviar
+    let sinLeer = false;   // la foto no se pudo leer
+    const anotado = _qRead().some(i => i.qid === qid);
     let dot = document.getElementById('sync-dot');
     if (dot) dot.className = 'w-2 h-2 rounded-full bg-amber-300 animate-ping';
     // WATCHDOG 25s: en iPhone un fetch puede COLGARSE (red suspendida a mitad) → la promesa
@@ -5008,13 +5243,34 @@ function fetchPostBg(action, payload) {
         if (dot) dot.className = 'w-2 h-2 rounded-full bg-red-400';
         setTimeout(okDot, 3000);
         _qPatch(qid, { inflight: false });
-        mostrarToast('📶 Sin conexión: quedó GUARDADO en el celular y se subirá solo al volver la señal.', 'error');
+        const aFoto = sinLeer ? ' La foto no se pudo leer: consérvala.' : (_qRead().find(i => i.qid === qid) || {}).sinFoto ? ' La foto no cupo: consérvala y no cierres la app.' : '';
+        mostrarToast(anotado ? (msg === 'foto' ? '📶 No se pudo subir la foto: el registro quedó GUARDADO en el celular y se subirá solo.' : '📶 Sin conexión: quedó GUARDADO en el celular y se subirá solo al volver la señal.') + aFoto : '⚠️ Sin conexión y sin memoria: este registro NO quedó guardado. Anótalo y avisa al administrador.', 'error');
         return { status: 'queued', queued: true, message: msg };
     };
-    const req = fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: action, payload: payload }), headers: {'Content-Type': 'text/plain;charset=utf-8'} })
+    const manda = cuerpo => fetch(GAS_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ action: action, payload: cuerpo }), headers: {'Content-Type': 'text/plain;charset=utf-8'} });
+    const sale = !fotoLista ? manda(payload) : fotoLista.catch(() => null).then(foto => {
+        if (!foto) { sinLeer = true; return manda(payload); }
+        _qPonFoto(qid, foto);
+        return manda({ ...payload, foto_base64: foto });
+    });
+    const req = sale
         .then(res => { if (!res.ok) throw new Error('HTTP ' + res.status); return res.json(); })
-        .then(d => { _qRemove(qid); if (!settle()) return d; okDot(); return d; })   // el servidor respondió → sale del diario
-        .catch(() => { if (!settle()) return { status: 'queued', queued: true, message: 'tarde' }; return aCola('Error de conexión'); });
+        .then(d => {
+            const tarde = settled, caja = action === 'registrar_transaccion', no = !!d && d.status === 'error';
+            const copia = no || !caja || _cobroSubido(payload, d && d.id_transaccion);
+            if (!no && caja && (sinLeer || (d && d.sin_foto))) _anotarSinFoto(payload);
+            // El servidor respondió → sale del diario. Menos lo rechazado que ya se dio por guardado, y el dinero, que sale cuando lo leyeron
+            if (!no || (!tarde && !caja)) { _qRemove(qid); if (!copia) _cacheCaja(); }
+            else if (!tarde || !_qTransitorio(d.message)) {
+                const sigue = _qRead().some(i => i.qid === qid);   // si ya no está, un reenvío lo subió mientras tanto
+                _qPatch(qid, { inflight: false, intentos: _Q_MAX_INTENTOS_ERR, error: String(d.message || 'Error').slice(0, 160) });
+                if (tarde && caja && (sigue || !anotado)) _avisarCajaRechazada({ ...d, tarde: sigue }, payload.categoria, payload.monto);
+            }
+            if (!settle()) return d;
+            okDot();
+            return no && caja ? { ...d, qid } : d;
+        })
+        .catch(e => { if (!settle()) return { status: 'queued', queued: true, message: 'tarde' }; return aCola(e && e._foto ? 'foto' : 'Error de conexión'); });
     const watchdog = new Promise(resolve => setTimeout(() => { if (settle()) resolve(aCola('Tiempo agotado')); }, 25000));
     return Promise.race([req, watchdog]);
 }
@@ -5028,6 +5284,7 @@ function abrirPaseDesdeReserva(id_reserva, cliente, pax, contacto) {
     document.getElementById('hidden-pase-res-contacto').value = contacto;
     document.getElementById('pase-res-cliente').textContent  = cliente;
     document.getElementById('pase-res-pax').textContent      = pax;
+    _ponerTour('pase-res-tour', id_reserva);
 
     let sel = document.getElementById('select-pase-res-aliado');
     let aliados = (window.contactosData||[]).filter(c => normTipo(c.tipo).includes('aliado'));
@@ -5158,7 +5415,74 @@ function confirmarEditarOp() {
 // ==========================
 // FOTO DE ZARPE
 // ==========================
-function verFotoZarpe(url) {
+// ── Fotos del depósito «operaciones» (zarpes y pagos): se abren con un enlace que vence en 1 hora ──
+// La base guarda la dirección completa (o solo la ruta). De ahí sale la ruta y se pide el enlace con la sesión de la persona.
+// Funciona igual con el depósito público o privado.
+const FOTOS_OPS_SERVIDOR = 'lintmcxqxnrholslatul.supabase.co';
+const FOTOS_OPS_SIN_SENAL = 'Sin señal: la foto se abrirá cuando vuelva la conexión.';
+const _fotosOpsEnlaces = new Map();   // ruta → { url, vence }: no pide un enlace nuevo cada vez que se redibuja
+function rutaFotoOps(valor) {
+    const v = String(valor == null ? '' : valor).trim();
+    let ruta;
+    if (/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(v)) {
+        const m = /^https:\/\/([^/?#]+)\/storage\/v1\/object\/(?:public|sign|authenticated)\/operaciones\/([^?#]+)/i.exec(v);
+        if (!m || m[1].toLowerCase() !== FOTOS_OPS_SERVIDOR) return '';
+        ruta = m[2];
+        try { ruta = decodeURIComponent(ruta); } catch (e) { /* un % suelto: se usa tal cual */ }
+    } else {
+        ruta = v.replace(/^\/+/, '').replace(/^operaciones\//, '');
+        if (!/^(zarpes|comprobantes|cierres)\//.test(ruta)) return '';   // una ruta suelta de otro depósito no se adivina
+    }
+    return ruta.split('/').some(p => p === '' || p === '.' || p === '..') ? '' : ruta;
+}
+// Devuelve { url, aviso }: o hay enlace, o hay un texto para la persona. Nunca lanza un error.
+async function enlaceFotoOps(valor) {
+    const ruta = rutaFotoOps(valor);
+    if (!ruta) {
+        const v = String(valor == null ? '' : valor).trim();
+        if (/^https?:\/\//i.test(v)) return { url: v, aviso: '' };   // guardada fuera de este depósito: como antes
+        return { url: '', aviso: 'No hay una foto que se pueda abrir.' };
+    }
+    const g = _fotosOpsEnlaces.get(ruta);
+    if (g && g.vence > Date.now()) return { url: g.url, aviso: '' };
+    if (navigator.onLine === false) return { url: '', aviso: FOTOS_OPS_SIN_SENAL };
+    let reloj;
+    try {
+        const r = await Promise.race([
+            window.SupaAPI.sb.storage.from('operaciones').createSignedUrl(ruta, 3600),
+            new Promise((_, no) => { reloj = setTimeout(() => no(new Error('tiempo')), 12000); })
+        ]);
+        if (r.error) throw r.error;
+        _fotosOpsEnlaces.set(ruta, { url: r.data.signedUrl, vence: Date.now() + 50 * 60 * 1000 });
+        return { url: r.data.signedUrl, aviso: '' };
+    } catch (e) {
+        const estado = Number(e && e.status) || 0;
+        if (estado >= 400 && estado < 500) return { url: '', aviso: 'No se pudo abrir la foto. Vuelve a ingresar a la app y prueba otra vez.' };
+        if (estado >= 500) return { url: '', aviso: 'La foto no está disponible en este momento. Prueba otra vez en unos minutos.' };
+        return { url: '', aviso: FOTOS_OPS_SIN_SENAL };
+    } finally { clearTimeout(reloj); }
+}
+// Hubo enlace pero la imagen no cargó: se olvida el enlace y se dice por qué.
+function fallaFotoOps(valor) {
+    _fotosOpsEnlaces.delete(rutaFotoOps(valor));
+    return { url: '', aviso: navigator.onLine === false ? FOTOS_OPS_SIN_SENAL : 'No se pudo cargar la foto. Revisa la señal y prueba otra vez.' };
+}
+// ── fin fotos del depósito «operaciones» ──
+// Pone la foto dentro de una caja; mientras tanto, o si no se puede, un texto.
+async function ponerFotoOps(caja, valor, claseImg, claseTexto) {
+    const decir = t => { const p = document.createElement('p'); p.className = claseTexto; p.textContent = t; caja.replaceChildren(p); };
+    decir('Abriendo la foto…');
+    const r = await enlaceFotoOps(valor);
+    if (!caja.isConnected) return;
+    if (!r.url) { decir(r.aviso); return; }
+    const img = new Image();
+    img.className = claseImg; img.alt = 'Foto de zarpe';
+    img.onerror = () => { if (img.isConnected) decir(fallaFotoOps(valor).aviso); };
+    caja.replaceChildren(img);
+    img.src = r.url;
+}
+
+function verFotoZarpe(valor) {
     let existing = document.getElementById('lightbox-zarpe');
     if (existing) existing.remove();
     let div = document.createElement('div');
@@ -5166,13 +5490,14 @@ function verFotoZarpe(url) {
     div.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.88);display:flex;align-items:center;justify-content:center;animation:fadeIn .2s ease;';
     div.innerHTML = `
         <div class="relative max-w-sm w-full mx-4">
-            <img src="${url}" class="w-full rounded-2xl shadow-2xl object-contain max-h-[80vh]" onerror="this.src='';this.parentElement.innerHTML='<p class=\\'text-white text-center p-8\\'>No se pudo cargar la foto.</p>'">
+            <div data-foto-caja></div>
             <button onclick="document.getElementById('lightbox-zarpe').remove()"
                 class="absolute -top-3 -right-3 w-9 h-9 bg-white rounded-full shadow-xl text-gray-700 font-black text-sm flex items-center justify-center hover:bg-red-50 active:scale-90 transition">
                 <i class="fas fa-times"></i>
             </button>
         </div>`;
     document.body.appendChild(div);
+    ponerFotoOps(div.querySelector('[data-foto-caja]'), valor, 'w-full rounded-2xl shadow-2xl object-contain max-h-[80vh]', 'text-white text-center p-8');
     div.addEventListener('click', e => { if (e.target === div) div.remove(); });
 }
 
@@ -5189,8 +5514,9 @@ function abrirModalZarpeFoto(id_op, esReemplazo) {
         document.getElementById('zarpe-foto-preview').innerHTML =
             `<div class="space-y-1">
                 <p class="text-[10px] text-amber-600 font-bold"><i class="fas fa-exclamation-triangle mr-1"></i>Esta foto será reemplazada:</p>
-                <img src="${op.foto_zarpe}" class="w-full max-h-28 object-cover rounded-xl opacity-60">
+                <div data-foto-caja></div>
              </div>`;
+        ponerFotoOps(document.querySelector('#zarpe-foto-preview [data-foto-caja]'), op.foto_zarpe, 'w-full max-h-28 object-cover rounded-xl opacity-60', 'text-xs text-gray-500 font-bold');
     } else {
         document.getElementById('zarpe-foto-preview').innerHTML = '<span class="text-sm text-gray-400 font-bold">Sin foto seleccionada</span>';
     }
@@ -5208,7 +5534,7 @@ function previsualizarFotoZarpe(input, prefijo) {
         document.getElementById(previewId).innerHTML =
             `<img src="${e.target.result}" class="w-full max-h-40 object-cover rounded-xl">`;
         let label = document.getElementById(nombreId);
-        if(label) { label.textContent = '✅ ' + file.name; label.classList.remove('hidden'); }
+        if(label) { label.textContent = PSM.t('✅ ' + file.name); label.classList.remove('hidden'); }
     };
     reader.readAsDataURL(file);
 }
@@ -5223,7 +5549,7 @@ async function confirmarFotoZarpe() {
     if(!file) { mostrarToast('Sin foto seleccionada.', 'error'); return; }
     if(!window.SupaAPI || !window.SupaAPI.sb) { mostrarToast('Sin conexión al servidor.', 'error'); return; }
     if(window._zarpeSubiendo) return;   // anti doble-tap
-    window._zarpeSubiendo = true;
+    window._zarpeSubiendo = Date.now();   // también detiene la recarga por versión nueva (appLibre)
 
     mostrarToast('📤 Subiendo foto…');
     try {
@@ -5234,7 +5560,7 @@ async function confirmarFotoZarpe() {
         const blob = (cmp && cmp.blob) || file;
         const sb   = window.SupaAPI.sb;
         const path = 'zarpes/' + (id_op || 'OP') + '_' + Date.now() + '.jpg';
-        const { error: upErr } = await sb.storage.from('operaciones').upload(path, blob, { upsert: true, contentType: blob.type || 'image/jpeg' });
+        const { error: upErr } = await sb.storage.from('operaciones').upload(path, blob, { upsert: true, contentType: blob.type || 'image/jpeg', cacheControl: '300' });
         if (upErr) throw upErr;
         const url = sb.storage.from('operaciones').getPublicUrl(path).data.publicUrl;
         const { error: rpcErr } = await sb.rpc('set_foto_zarpe', { p_op: id_op, p_url: url });
@@ -5261,7 +5587,7 @@ function mostrarDetalleAdicionales(adicionales) {
         if (sep === -1) return p.trim();
         let nombre = p.substring(0, sep).trim();
         let monto  = parseFloat(p.substring(sep + 1).trim()) || 0;
-        return `${nombre}: S/ ${monto.toFixed(2)}`;
+        return `${nombre}: ${PSM.m(`S/ ${monto.toFixed(2)}`)}`;
     }).filter(Boolean);
 
     let existing = document.getElementById('popover-adicionales');
@@ -5280,7 +5606,7 @@ function mostrarDetalleAdicionales(adicionales) {
                 ${lineas.map(l => `<div class="flex justify-between text-xs font-bold text-gray-700 py-1 border-b border-gray-100 last:border-0"><span>${l.split(':')[0]}</span><span class="text-amber-600">${l.split(':').slice(1).join(':').trim()}</span></div>`).join('')}
                 <div class="flex justify-between text-sm font-black text-gray-900 pt-2 border-t-2 border-amber-300 mt-1">
                     <span>Total adicionales</span>
-                    <span class="text-amber-600">S/ ${(adicionales||'').split(',').reduce((sum, p) => { let sep = p.indexOf(':'); return sum + (sep !== -1 ? parseFloat(p.substring(sep+1).trim())||0 : 0); }, 0).toFixed(2)}</span>
+                    <span class="text-amber-600">${PSM.m(`S/ ${(adicionales||'').split(',').reduce((sum, p) => { let sep = p.indexOf(':'); return sum + (sep !== -1 ? parseFloat(p.substring(sep+1).trim())||0 : 0); }, 0).toFixed(2)}`)}</span>
                 </div>
             </div>
         </div>`;
@@ -5299,7 +5625,7 @@ function verDetallePase(idx) {
     let aliadoInfo = contactos.find(c => c.id === p.aliadoId || c.nombre === p.aliadoId);
     let destino  = aliadoInfo ? aliadoInfo.nombre : (p.aliadoId || '—');
     let pax      = p.pax || '—';
-    let monto    = p.monto ? 'S/ ' + parseFloat(p.monto).toFixed(2) : '—';
+    let monto    = p.monto ? PSM.m('S/ ' + parseFloat(p.monto).toFixed(2)) : '—';
     let ts       = p.timestamp ? new Date(p.timestamp).toLocaleString('es-PE') : '—';
 
     // Mini modal de detalle inline (reutilizamos el overlay del backdrop existente)
@@ -5350,6 +5676,11 @@ function verDetallePase(idx) {
 function mostrarToast(msg, tipo = 'info') {
     let banner = document.getElementById('header-toast');
     if (!banner) return; // fallback: header aún no montado
+    // Con una ventana abierta, la cabecera queda debajo: el aviso sale arriba de todo
+    const ventana = !!document.querySelector('[id^="modal-"]:not(.hidden)'), lugar = ventana ? document.body : document.getElementById('main-header');
+    if (lugar && banner.parentNode !== lugar) lugar.appendChild(banner);
+    ['position', 'top', 'left', 'right'].forEach((k, i) => { banner.style[k] = ventana ? ['fixed', '0', '0', '0'][i] : ''; });
+    banner.style.zIndex = ventana ? '2147482000' : '';
 
     let bg    = tipo === 'error'   ? 'rgba(254,226,226,0.97)' : tipo === 'success' ? 'rgba(220,252,231,0.97)' : 'rgba(219,234,254,0.97)';
     let color = tipo === 'error'   ? '#991b1b' : tipo === 'success' ? '#15803d' : '#1e40af';
@@ -5364,7 +5695,7 @@ function mostrarToast(msg, tipo = 'info') {
     banner.style.fontWeight   = '700';
     banner.style.textAlign    = 'center';
     banner.style.letterSpacing = '0.01em';
-    banner.textContent = icon + msg;
+    banner.textContent = PSM.t(icon + msg);
 
     // Slide-down
     banner.style.maxHeight = '0';

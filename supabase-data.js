@@ -112,11 +112,26 @@
     return new Blob([u8], { type: mime });
   }
   async function subirArchivo(path, blob, contentType) {
-    const { error } = await sb.storage.from('operaciones').upload(path, blob, { upsert: true, contentType });
+    const { error } = await sb.storage.from('operaciones').upload(path, blob, { upsert: true, contentType, cacheControl: '300' });
     if (error) throw error;
     return sb.storage.from('operaciones').getPublicUrl(path).data.publicUrl;
   }
   const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
+
+  // Solo un 4xx del servidor es un no a la foto. Sin red, tiempo agotado, servidor caído o sesión por renovar se marcan red, y el cobro se reintenta con ella.
+  async function subirComprobante(dataUrl) {
+    const blob = dataUrlToBlob(dataUrl);
+    let tid;
+    try {
+      return await Promise.race([subirArchivo('comprobantes/' + stamp() + '.jpg', blob, 'image/jpeg'),
+        new Promise((_, no) => { tid = setTimeout(() => no(new Error('Tiempo agotado')), 60000); })]);
+    } catch (e) {
+      const st = Number((e && (e.statusCode || e.status)) || 0), m = String((e && e.message) || '');
+      const er = new Error('No se pudo subir la foto');
+      if (!(st >= 400 && st < 500) || st === 401 || st === 408 || st === 429 || /jwt|token|exp\b/i.test(m)) { er.red = true; er.foto = true; }
+      throw er;
+    } finally { clearTimeout(tid); }
+  }
 
   // ── ESCRITURAS: action -> RPC (payload GAS -> params RPC) ────
   const handlers = {
@@ -142,13 +157,16 @@
     registrar_caja:        p => handlers.registrar_transaccion(p),
     registrar_caja_v2:     p => handlers.registrar_transaccion(p),
     registrar_transaccion: async p => {
-      let fotoUrl = '';
-      if (p.foto_base64) fotoUrl = await subirArchivo('comprobantes/' + stamp() + '.jpg', dataUrlToBlob(p.foto_base64), 'image/jpeg');
+      let fotoUrl = '', sinFoto = false;
+      if (p.foto_base64) {
+        try { fotoUrl = await subirComprobante(p.foto_base64); }
+        catch (e) { if (e && e.red && !p.foto_opcional) throw e; sinFoto = true; }   // sin red: espera en el celular. Foto que no se acepta: el dinero entra igual y la app avisa
+      }
       const id = await rpc('registrar_transaccion', {
         p_op: p.id_operacion || null, p_contacto: p.id_contacto || null, p_categoria: p.categoria || 'Cobro',
         p_monto: parseFloat(p.monto) || 0, p_metodo: p.metodo_pago || 'Efectivo', p_comentarios: p.comentarios || null,
         p_foto_url: fotoUrl || null, p_operador: p.operador || '', p_mov: p.id_movimiento || null, p_local_id: p.localId || null });
-      return { id_transaccion: id, foto_url: fotoUrl, message: '✅ Transacción registrada.' };
+      return { id_transaccion: id, foto_url: fotoUrl, ...(sinFoto ? { sin_foto: true } : {}), message: '✅ Transacción registrada.' };
     },
 
     cerrar_operacion: async p => {
@@ -160,7 +178,7 @@
       p_bote: p.id_bote, p_capitan: p.id_capitan || null, p_guia: p.id_guia || null,
       p_hora: p.hora_salida || null, p_destino: p.destino || null, p_creador: p.creador || 'App', p_local_id: p.localId || null }) }),
 
-    asignar_reserva: async p => ({ message: '✅ Pasajeros asignados al Bote.', id_mov: await rpc('asignar_reserva', {
+    asignar_reserva: async p => ({ message: (window.PSM && window.PSM.on ? '✅ Pasajeros asignados a la lancha.' : '✅ Pasajeros asignados al Bote.'), id_mov: await rpc('asignar_reserva', {
       p_reserva: p.id_reserva, p_op: p.id_operacion, p_tipo: p.tipo || 'Agencia', p_contacto: p.id_contacto || null,
       p_nombre: p.nombre_contacto || p.id_contacto || null, p_pax: parseInt(p.cant_pax) || 0,
       p_precio: parseFloat(p.precio_unitario) || 0, p_monto: parseFloat(p.monto_total) || 0, p_creador: p.creador || 'App', p_local_id: p.localId || null }) }),
@@ -246,7 +264,7 @@
     const h = handlers[action];
     if (!h) return { status: 'error', message: 'Acción desconocida: ' + action };
     try { return ok(await h(payload || {})); }
-    catch (e) { const r = err(e); if (e && e.red) r._red = true; return r; }
+    catch (e) { const r = err(e); if (e && e.red) r._red = true; if (e && e.foto) r._foto = true; return r; }
   }
 
   // ── Vigía del muelle: presencia diaria + Web Push obligatorio ──

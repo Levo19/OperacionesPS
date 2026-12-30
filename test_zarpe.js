@@ -120,12 +120,12 @@ t("tipo inventado se vacia", normalizarPasajeros([{ nombre: "Q", documento: "AB1
 t("8 digitos fuerza dni", normalizarPasajeros([{ nombre: "R", documento: "45678912", tipo_doc: "7" }])[0].tipo_doc, "1");
 
 // ============ parseJSONRobusto ============
-t("json directo", parseJSONRobusto('{"pasajeros":[]}'), { pasajeros: [] });
-t("json con fence", parseJSONRobusto('```json\n{"pasajeros":[{"nombre":"A"}]}\n```'), { pasajeros: [{ nombre: "A" }] });
-t("json con prosa", parseJSONRobusto('Aquí tienes: {"pasajeros":[]} listo'), { pasajeros: [] });
-t("json fence sin lang", parseJSONRobusto('```\n{"pasajeros":[]}\n```'), { pasajeros: [] });
-t("basura → null", parseJSONRobusto('no hay json aquí'), null);
-t("vacio → null", parseJSONRobusto(''), null);
+t("respuesta directa", parseJSONRobusto('{"pasajeros":[]}'), { pasajeros: [] });
+t("respuesta entre comillas invertidas", parseJSONRobusto('```json\n{"pasajeros":[{"nombre":"A"}]}\n```'), { pasajeros: [{ nombre: "A" }] });
+t("respuesta con texto alrededor", parseJSONRobusto('Aquí tienes: {"pasajeros":[]} listo'), { pasajeros: [] });
+t("comillas invertidas sin idioma", parseJSONRobusto('```\n{"pasajeros":[]}\n```'), { pasajeros: [] });
+t("texto sin datos no da nada", parseJSONRobusto('aquí no hay datos'), null);
+t("vacío no da nada", parseJSONRobusto(''), null);
 t("solo texto con llave rota", parseJSONRobusto('{ roto'), null);
 
 // ============ PARIDAD: _zarReeval (espejo cliente en app.js) debe coincidir con el backend ============

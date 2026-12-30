@@ -1,3 +1,5 @@
+// Si un caché viejo sirve un index.html sin muelle-diseno.js, la app sigue como hoy.
+window.PSM = window.PSM || { on: false, n: a => a, ic: e => e, t: s => s, m: s => s, firma: () => '', svg: () => '', papel() {} };
 // ============================================================
 // OperacionesPS · shim de cutover a Supabase (camino B)
 // Cargar en index.html en este orden, ANTES de app.js:
@@ -36,7 +38,7 @@
         // Sin red / timeout: NO es un rechazo del servidor → rechazar el fetch (como hacía GAS sin
         // red) para que fetchPostBg lo guarde en el diario y lo reenvíe. Antes se devolvía
         // {status:'error'} → la app lo revertía y el registro se PERDÍA (bug 8-nov-2026).
-        if (res && res._red) { const er = new TypeError('Failed to fetch (sin red)'); er._sinRed = true; throw er; }
+        if (res && res._red) { const er = new TypeError('Failed to fetch (sin red)'); er._sinRed = true; er._foto = !!res._foto; throw er; }
         return _jsonResp(res);
       }
     } catch (e) {
@@ -183,17 +185,17 @@
     const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
     const pasos = modo === 'bloqueado'
       ? (esIOS ? 'Abre <b>Ajustes → Notificaciones → Operaciones PS</b> y activa <b>Permitir notificaciones</b>.'
-               : 'Toca el <b>candado 🔒</b> (o los <b>⋮</b>) junto a la dirección → <b>Configuración del sitio / Permisos</b> → <b>Notificaciones → Permitir</b>.<br><br>Si usas la app instalada: mantén presionado su ícono → <b>Información de la app → Notificaciones → Permitir</b>.')
+               : 'Toca el <b>candado ' + PSM.ic('🔒', 'candado') + '</b> (o los <b>⋮</b>) junto a la dirección → <b>Configuración del sitio / Permisos</b> → <b>Notificaciones → Permitir</b>.<br><br>Si usas la app instalada: mantén presionado su ícono → <b>Información de la app → Notificaciones → Permitir</b>.')
       : modo === 'nosoporta'
-        ? (esIOS ? 'En iPhone primero instala la app: toca <b>Compartir ⬆️ → Agregar a inicio</b> y ábrela desde ese ícono.' : 'Este navegador no admite notificaciones. Abre la app en <b>Google Chrome</b>.')
+        ? (esIOS ? 'En iPhone primero instala la app: toca <b>Compartir ' + PSM.ic('⬆️', 'compartir') + ' → Agregar a inicio</b> y ábrela desde ese ícono.' : 'Este navegador no admite notificaciones. Abre la app en <b>Google Chrome</b>.')
         : 'Te avisaremos a las <b>7 am</b> para empezar, te recordaremos <b>cada hora</b> si aún no registras nada y <b>antes del cierre</b> para que subas todo.';
     const BTN = 'margin-top:22px;background:#e8b840;color:#2a0306;border:0;border-radius:16px;padding:16px 26px;font:800 16px system-ui;width:100%;max-width:340px;';
-    const btn = '<button id="pg-ok" style="' + BTN + '">' + (modo === 'pedir' ? '🔔 Activar notificaciones' : 'Ya lo activé') + '</button>';
-    ov.innerHTML = '<div style="font-size:54px;line-height:1">🔔</div>'
+    const btn = '<button id="pg-ok" style="' + BTN + '">' + (modo === 'pedir' ? PSM.ic('🔔', 'campana') + ' Activar notificaciones' : 'Ya lo activé') + '</button>';
+    ov.innerHTML = '<div class="m-gate-ic" style="font-size:54px;line-height:1">' + PSM.ic('🔔', 'campana') + '</div>'
       + '<div style="font:800 22px system-ui;margin-top:14px">Activa las notificaciones</div>'
       + '<div style="opacity:.9;margin-top:10px;max-width:360px;font-size:15px;line-height:1.45">Para usar Operaciones PS es <b>obligatorio</b> recibir los avisos del muelle.</div>'
       + '<div style="background:rgba(255,255,255,.1);border-radius:14px;padding:14px;margin-top:18px;max-width:360px;font-size:14px;line-height:1.5">' + pasos + '</div>'
-      + btn + '<div id="pg-msg" style="margin-top:12px;font-size:13px;opacity:.85;min-height:18px"></div>';
+      + btn + '<div id="pg-msg" style="margin-top:12px;font-size:13px;opacity:.85;min-height:18px"></div>' + PSM.firma();
     ov.querySelector('#pg-ok').onclick = async () => {
       try { sTap(); } catch (e) {}
       const msg = ov.querySelector('#pg-msg');
@@ -207,7 +209,7 @@
       } catch (e) {
         // con permiso dado, un fallo de red al registrar NO bloquea: se reintenta en el próximo ingreso
         if (Notification.permission === 'granted') { ov.remove(); setTimeout(() => gatePush(), 60000); }
-        else msg.textContent = '⚠️ ' + ((e && e.message) || 'No se pudo activar');
+        else msg.textContent = PSM.t('⚠️ ' + ((e && e.message) || 'No se pudo activar'));
       }
     };
   }
@@ -241,11 +243,11 @@
 
   function renderPick() {
     const ov = ensureOverlay();
-    ov.innerHTML = '<img class="sl-brand" src="icon.svg" alt="OPS">' +
+    ov.innerHTML = '<img class="sl-brand" src="' + (PSM.on ? 'logos/logo-fondo-oscuro.svg' : 'icon.svg') + '" alt="OPS">' +
       '<div class="sl-logo">Operaciones PS</div><div class="sl-h">Bienvenido</div>' +
       '<div class="sl-sub">Entra con tu cuenta de Google invitada</div>' +
       '<button class="sl-goog" id="sl-goog">' + G_SVG + ' Entrar con Google</button>' +
-      '<div class="sl-err" style="max-width:340px;text-align:center;margin-top:14px;">' + (_gerr || '') + '</div>';
+      '<div class="sl-err" style="max-width:340px;text-align:center;margin-top:14px;">' + (_gerr || '') + '</div>' + PSM.firma();
     const gb = ov.querySelector('#sl-goog'); if (gb) gb.addEventListener('click', loginGoogleOps);
     ov.classList.remove('sl-hide');
   }
