@@ -1,11 +1,11 @@
 // Service Worker — Operaciones PS
-const CACHE_NAME = 'ops-v109';
+const CACHE_NAME = 'ops-v110';
 const SHELL = [
     './index.html',
-    './app.js?v=70',
-    './supabase-data.js?v=70',
-    './supabase-shim.js?v=70',
-    './comprobante-share.js?v=70',
+    './app.js?v=71',
+    './supabase-data.js?v=71',
+    './supabase-shim.js?v=71',
+    './comprobante-share.js?v=71',
     './logo.png',
     './manifest.json',
     './icon.svg',
@@ -14,12 +14,12 @@ const SHELL = [
     './logos/ficha-640.png',
     './logos/favicon.svg',
     './logos/logo-fondo-oscuro.svg',
-    './muelle-diseno.js?v=70',
-    './muelle-diseno.css?v=70',
-    './muelle-iconos.css?v=70',
-    './diseno-comun/ps-interruptor.js?v=70',
-    './diseno-comun/ps-diseno.css?v=70',
-    './diseno-comun/ps-diseno.mjs?v=70',
+    './muelle-diseno.js?v=71',
+    './muelle-diseno.css?v=71',
+    './muelle-iconos.css?v=71',
+    './diseno-comun/ps-interruptor.js?v=71',
+    './diseno-comun/ps-diseno.css?v=71',
+    './diseno-comun/ps-diseno.mjs?v=71',
     './diseno-comun/letras/inter.woff2',
     './diseno-comun/letras/jetbrains-mono.woff2',
     './diseno-comun/letras/space-grotesk.woff2'

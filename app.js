@@ -106,7 +106,7 @@ const _CACHE_KEY = 'sot_dashboard_cache';
 // La caja de la app mezcla lo que está en la base con filas propias que aún no lo están (número provisional «temp-»). Solo lo de la base se guarda en la
 // copia: lo que falta subir ya está en el diario, y si se rechaza no debe quedar como pagado al reabrir.
 function _sinBase(c) { return String(c.id || '').startsWith('temp-'); }
-function _cajaFija(caja) { return (caja || []).filter(c => !_sinBase(c)).map(({ _syncing, _queued, ...c }) => c); }
+function _cajaFija(caja) { return (caja || []).filter(c => !_sinBase(c)).map(({ _syncing, _queued, _turno, ...c }) => c); }
 function _cacheCaja() {   // la copia al día en cuanto cambia lo cobrado, sin esperar a la próxima lectura completa
     try {
         const c = JSON.parse(localStorage.getItem(_CACHE_KEY) || 'null');
@@ -114,7 +114,8 @@ function _cacheCaja() {   // la copia al día en cuanto cambia lo cobrado, sin e
         return true;
     } catch (e) { return false; }
 }
-// TODA lectura de la base pasa por aquí para cambiar la caja: conserva los cobros que se están enviando y los recién confirmados que esa lectura aún no trae.
+// TODA lectura de la base pasa por aquí para cambiar la caja: conserva los cobros que se están enviando y los que se confirmaron DESPUÉS de pedirla.
+// Una lectura pedida ya con el cobro confirmado manda: si no lo trae, es que alguien lo anuló.
 // turno = _cajaTurno() al pedir la lectura: si ya se aplicó una pedida después, esta llegó tarde y no se usa.
 let _cajaTurnos = 0, _cajaTurnoUsado = 0;
 function _cajaTurno() { return ++_cajaTurnos; }
@@ -125,6 +126,7 @@ function _cajaDeBase(base, turno) {
     const nuevas = base.filter(b => !antes.some(c => c.id === b.id));
     const sigue = antes.filter(c => {
         if (!c._syncing || base.some(b => b.id === c.id)) return false;
+        if (!_sinBase(c) && !(c._turno > turno)) return false;
         // Ya entró y solo falta la respuesta: se muestra una vez, la de la base (que siga sin poder cobrarse lo dice el diario)
         const i = !_sinBase(c) ? -1 : nuevas.findIndex(b => (b.id_movimiento || '') === (c.id_movimiento || '') && (b.id_contacto || '') === (c.id_contacto || '') && b.categoria === c.categoria && Math.abs(b.monto - c.monto) < 0.005);
         if (i !== -1) nuevas.splice(i, 1);
@@ -1237,24 +1239,35 @@ function _generarPasesDiaHTML(pases) {
         let paseId       = p.id || '';
         let paseNombreEsc = _escArg(origen);   // escapa comilla simple/doble/\\ para el onclick (antes solo comilla simple)
 
+        // Leer adicionales: primero del objeto pase (si ya fue actualizado), luego manifiesto como fallback
+        let movAdicionalesPase = p.adicionales || '';
+        if (!movAdicionalesPase) {
+            for (let op of (window.operacionesData || [])) {
+                let movManifPase = (op.manifiesto || []).find(m => m.id === paseId);
+                if (movManifPase) { movAdicionalesPase = movManifPase.adicionales || ''; break; }
+            }
+        }
+        let movAdicionalesSumPase = movAdicionalesPase ? movAdicionalesPase.split(',').reduce((acc, part) => {
+            return acc + (parseFloat((part.split(':')[1] || '').trim()) || 0);
+        }, 0) : 0;
+
         // ── Pase convertido a compra de agencia ──────────────────────────
         let agenciaCompradaId = (p.id_agencia_comprada || '').trim();
         if (agenciaCompradaId) {
             let agInfo        = contactos.find(c => c.id === agenciaCompradaId);
             let agNombre      = agInfo ? agInfo.nombre : agenciaCompradaId;
             let montoComprado = parseFloat(p.monto_comprado) || 0;
-            // Detectar si ya fue pagado (hay entrada en cajaData con id_movimiento = paseId y categoria Pago Agencia)
-            let pagadoTx = (window.cajaData || []).find(c =>
-                (c.id_movimiento || '') === paseId && c.categoria === 'Pago Agencia' && !c._queued
-            );
-            let estadoChip = pagadoTx
-                ? `<span class="inline-flex items-center gap-1 text-[8px] font-black text-green-700 bg-green-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-check-circle text-[7px]"></i>Pagado ${PSM.m(`S/${montoComprado.toFixed(2)}`)}</span>`
+            let pagoAg = _pagoAgencia(p);
+            let estadoChip = pagoAg.completo
+                ? `<span class="inline-flex items-center gap-1 text-[8px] font-black text-green-700 bg-green-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-check-circle text-[7px]"></i>Pagado a la agencia ${PSM.m(`S/${pagoAg.pagado.toFixed(2)}`)}</span>`
+                : pagoAg.pagado > 0
+                ? `<span class="inline-flex items-center gap-1 text-[8px] font-black text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-clock text-[7px]"></i>Pagado a la agencia ${PSM.m(`S/${pagoAg.pagado.toFixed(2)}`)} · faltan ${PSM.m(`S/${pagoAg.falta.toFixed(2)}`)}</span>`
                 : `<span class="inline-flex items-center gap-1 text-[8px] font-black text-orange-700 bg-orange-100 px-2 py-0.5 rounded-full mt-1"><i class="fas fa-clock text-[7px]"></i>Pendiente ${PSM.m(`S/${montoComprado.toFixed(2)}`)}</span>`;
             let pagoEspera = _sinSubir(paseId, 'Pago Agencia');
             if (pagoEspera > 0) estadoChip = '';
-            let pagarBtn = pagoEspera > 0 ? _sinSubirHTML(pagoEspera, 'Pago') : pagadoTx ? '' :
+            let pagarBtn = pagoEspera > 0 ? _sinSubirHTML(pagoEspera, 'Pago') : pagoAg.completo ? '' :
                 `<button class="mt-1 w-full bg-orange-500 text-white text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-orange-600 active:scale-95 transition"
-                    onclick="abrirModalCaja('pago_agencia', { id_contacto: '${agenciaCompradaId}', nombre_contacto: '${agNombre.replace(/'/g,"\\'")}', monto: ${montoComprado}, id_mov: '${paseId}', pax: ${parseInt(p.pax)||0} }); event.stopPropagation();">
+                    onclick="abrirModalCaja('pago_agencia', { id_contacto: '${agenciaCompradaId}', nombre_contacto: '${agNombre.replace(/'/g,"\\'")}', monto: ${pagoAg.falta.toFixed(2)}, id_mov: '${paseId}', pax: ${parseInt(p.pax)||0} }); event.stopPropagation();">
                     <i class='fas fa-store text-[8px]'></i> Pagar a ${agNombre}
                 </button>`;
             // Cobrar al origen (parte A) — aunque el asiento sea comprado, aún se cobra al cliente original
@@ -1262,15 +1275,16 @@ function _generarPasesDiaHTML(pases) {
             let origenIdC  = p.origenId || '';
             let origenTipoC = p.tipo    || '';
             if (origenIdC && !_TIPOS_SIN_COBRO.includes(origenTipoC)) {
-                let pagoStC = _calcPagoEstado({ id: paseId, tipo: origenTipoC, monto: p.monto || 0 });
+                let pagoStC = _calcPagoEstado({ id: paseId, tipo: origenTipoC, monto: p.monto || 0, adicionales: movAdicionalesPase });
                 if (pagoStC && pagoStC.estado === 'sin_subir') cobrarOrigenBtn = _sinSubirHTML(pagoStC.sinSubir);
                 else if (pagoStC && pagoStC.estado !== 'pagado_completo' && pagoStC.estado !== 'sin_cobro') {
                     let montoNum = parseFloat(p.monto) || 0;
                     let pendNum  = pagoStC.pendiente;
-                    let etiqueta = pagoStC.estado === 'pagado_parcial' ? `Pend. ${PSM.m(`S/${pendNum.toFixed(2)}`)}` : `${PSM.m(`S/${montoNum.toFixed(2)}`)}`;
+                    let etiqueta = pagoStC.estado === 'pagado_parcial' ? `Pend. ${PSM.m(`S/${pendNum.toFixed(2)}`)}` : `${PSM.m(`S/${pagoStC.totalACobrar.toFixed(2)}`)}`;
                     let nombreEsc = origen.replace(/'/g,"\\'");
+                    let adicsEsc  = movAdicionalesPase.replace(/'/g,"\\'");
                     cobrarOrigenBtn = `<button class="cobrar-btn-appear mt-1 w-full bg-green-500 text-white text-[9px] font-bold py-1 rounded-lg flex items-center justify-center gap-1 hover:bg-green-600 active:scale-95 transition"
-                        onclick="abrirModalCaja('cobro_directo', { id_contacto: '${origenIdC}', nombre_contacto: '${nombreEsc}', monto: ${montoNum}, id_mov: '${paseId}', pendiente: ${pendNum.toFixed(2)}, bloqueado: true }); event.stopPropagation();">
+                        onclick="abrirModalCaja('cobro_directo', { id_contacto: '${origenIdC}', nombre_contacto: '${nombreEsc}', monto: ${montoNum}, monto_adicionales: ${movAdicionalesSumPase.toFixed(2)}, detalle_adicionales: '${adicsEsc}', id_mov: '${paseId}', pendiente: ${pendNum.toFixed(2)}, bloqueado: true }); event.stopPropagation();">
                         <span class='w-1 h-1 rounded-full bg-white animate-pulse'></span>
                         <i class='fas fa-money-bill-wave text-[8px]'></i> Cobrar ${etiqueta}
                     </button>`;
@@ -1296,17 +1310,6 @@ function _generarPasesDiaHTML(pases) {
         // Cobrar button: only if origin generates cobro (Libre / Agencia / Comisionado, no Aliado)
         let origenTipo = p.tipo    || '';   // p.tipo es el tipo del movimiento = tipo del origen
         let origenId   = p.origenId || '';
-        // Leer adicionales: primero del objeto pase (si ya fue actualizado), luego manifiesto como fallback
-        let movAdicionalesPase = p.adicionales || '';
-        if (!movAdicionalesPase) {
-            for (let op of (window.operacionesData || [])) {
-                let movManifPase = (op.manifiesto || []).find(m => m.id === paseId);
-                if (movManifPase) { movAdicionalesPase = movManifPase.adicionales || ''; break; }
-            }
-        }
-        let movAdicionalesSumPase = movAdicionalesPase ? movAdicionalesPase.split(',').reduce((acc, part) => {
-            return acc + (parseFloat((part.split(':')[1] || '').trim()) || 0);
-        }, 0) : 0;
         let paseEsCobrable = !_TIPOS_SIN_COBRO.includes(origenTipo) && !!(origenId);
         let pagoStPase = paseEsCobrable ? _calcPagoEstado({ id: paseId, tipo: origenTipo, monto: p.monto || 0, adicionales: movAdicionalesPase }) : null;
         let cobrarPaseBtn = '';
@@ -1383,12 +1386,13 @@ function renderOperaciones(operaciones) {
     opHoy.sort((a, b) => (_estadoOrden[a.estado] ?? 3) - (_estadoOrden[b.estado] ?? 3));
 
     // Container-level fingerprint — incluye pases y estado de pagos/cobros vinculados.
+    // Lleva los importes del pase: si otro equipo corrige la compra, el monto o los adicionales, la tarjeta se repinta.
     // MISMO filtro que el render (vivos): si un pase pasa a Cancelado, el fp cambia → repinta.
     let fp = opHoy.map(o => _generarCardFP(o)).join(';')
            + '|p:' + (window.pasesExternosData || []).filter(p => !/cancel/i.test(p.estado || '')).map(p => {
-               let pagado  = (window.cajaData || []).some(c => (c.id_movimiento||'') === p.id && c.categoria === 'Pago Agencia') ? 1 : 0;
+               let pagado  = _pagoAgencia(p).pagado.toFixed(2);
                let cobrado = (window.cajaData || []).filter(c => (c.id_movimiento||'') === p.id && !c._queued).reduce((a, c) => a + (parseFloat(c.monto) || 0), 0).toFixed(2);
-               return `${p.id}|${p.aliadoId}|${p.id_agencia_comprada||''}|${pagado}|${cobrado}|${p.pax}|${_sinSubir(p.id)}|${_sinSubir(p.id, 'Pago Agencia')}`;
+               return `${p.id}|${p.aliadoId}|${p.id_agencia_comprada||''}|${p.monto_comprado||0}|${p.monto||0}|${p.adicionales||''}|${pagado}|${cobrado}|${p.pax}|${_sinSubir(p.id)}|${_sinSubir(p.id, 'Pago Agencia')}`;
            }).join(',');
     if (container._fp === fp) return;
     container._fp = fp;
@@ -3126,8 +3130,9 @@ function _calcPagoEstado(m) {
         }, 0);
     }
     let totalACobrar = (parseFloat(m.monto) || 0) + adicionalesSum;
+    // Lo que pagó el ORIGEN: solo «Cobro», igual que el balance de agencias. Un «Pago Agencia» o un gasto con el mismo id_movimiento es plata que salió: no baja su deuda
     let totalPagado  = (window.cajaData || [])
-        .filter(c => c.id_movimiento && c.id_movimiento === m.id && !c._queued && !_sinBase(c))
+        .filter(c => c.id_movimiento && c.id_movimiento === m.id && c.categoria === 'Cobro' && !c._queued && !_sinBase(c))
         .reduce((sum, c) => sum + (parseFloat(c.monto) || 0), 0);
     // Un cobro suyo salió de este celular y la base aún no lo confirma: no se cuenta como pagado, pero no se debe cobrar otra vez
     let sinSubir = _sinSubir(m.id);
@@ -3137,6 +3142,15 @@ function _calcPagoEstado(m) {
                : pendiente > 0.005 ? 'pagado_parcial'
                : 'pagado_completo';
     return { cobrable: true, estado, totalACobrar, totalPagado, pendiente };
+}
+
+// Lo que se pagó a la agencia que vendió el espacio y lo que falta. Solo cuenta lo que la base ya confirmó; lo que está en camino lo dice _sinSubir
+function _pagoAgencia(p) {
+    let pagado = (window.cajaData || [])
+        .filter(c => (c.id_movimiento || '') === p.id && c.categoria === 'Pago Agencia' && !c._queued && !_sinBase(c))
+        .reduce((sum, c) => sum + (parseFloat(c.monto) || 0), 0);
+    let falta = Math.max(0, (parseFloat(p.monto_comprado) || 0) - pagado);
+    return { pagado, falta, completo: pagado > 0 && falta <= 0.005 };
 }
 
 function _sinSubirHTML(monto, que) {
@@ -4097,6 +4111,13 @@ function onCajaCategoriaChange() {
     let comentReq    = document.getElementById('caja-comentarios-req');
     let sel          = document.getElementById('caja-select-contacto');
 
+    // En Finanzas, el contacto y el pase elegidos eran de la categoría anterior: no deben quedar pegados a lo que se registre con la nueva
+    if (modo === 'ingreso' || modo === 'salida') {
+        document.getElementById('caja-id-movimiento').value = '';
+        document.getElementById('caja-id-contacto-hidden').value = '';
+        window._pendingMovsForCobro = null;
+    }
+
     // Mostrar selector de contacto en Cobro, Pagos o Pago Agencia
     if (cat === 'Cobro' || cat === 'Pagos' || cat === 'Pago Agencia') {
         contactoRow.classList.remove('hidden');
@@ -4108,12 +4129,9 @@ function onCajaCategoriaChange() {
             (window.pasesExternosData || []).filter(p => esFechaHoy(p.timestamp)).forEach(p => {
                 let agId = (p.id_agencia_comprada || '').trim();
                 if (!agId) return;
-                let pagado = (window.cajaData || []).some(c =>
-                    (c.id_movimiento || '') === p.id && c.categoria === 'Pago Agencia'
-                );
-                if (pagado || _sinSubir(p.id, 'Pago Agencia') > 0) return;
-                let monto = parseFloat(p.monto_comprado) || 0;
-                if (!(monto > 0)) return;
+                if (_sinSubir(p.id, 'Pago Agencia') > 0) return;
+                let monto = _pagoAgencia(p).falta;   // lo que falta: con un pago parcial sigue en la lista
+                if (!(monto > 0.005)) return;
                 let agInfo = contactos.find(c => c.id === agId);
                 let agNombre = agInfo ? agInfo.nombre : agId;
                 let ex = deudas.find(d => d.agenciaId === agId);
@@ -4248,10 +4266,10 @@ function onCajaContactoChange() {
     if (cat === 'Pago Agencia' && idMovEl) {
         let paseIds = (opt?.dataset?.paseIds || '').split(',').filter(Boolean);
         idMovEl.value = paseIds.length === 1 ? paseIds[0] : '';
-        // Pre-llenar monto con la deuda de ese pase concreto si es uno solo
+        // Pre-llenar monto con lo que falta de ese pase concreto si es uno solo
         if (paseIds.length === 1) {
             let pase = (window.pasesExternosData || []).find(p => p.id === paseIds[0]);
-            if (pase) document.getElementById('caja-monto').value = parseFloat(pase.monto_comprado || 0).toFixed(2);
+            if (pase) document.getElementById('caja-monto').value = _pagoAgencia(pase).falta.toFixed(2);
         }
     }
 
@@ -4291,6 +4309,7 @@ function confirmarCaja() {
 
     if (!monto || isNaN(monto) || parseFloat(monto) <= 0) { alert('Ingresa un monto válido.'); return; }
     if (cat === 'Varios' && !comentario) { alert('El campo "Comentarios" es obligatorio para movimientos varios.'); return; }
+    if ((cat === 'Cobro' || cat === 'Pago Agencia') && !idContacto && !idMovimiento) { alert('Elige el contacto.'); return; }   // sin contacto ni embarque quedaría suelto y la deuda seguiría; «Pagos» puede ir sin contacto
     if (/^CON-00/i.test(idContacto) && !comentario) { alert(PSM.t('⚠️ Debes ingresar el nombre de la familia en Comentarios para identificar este cobro.')); return; }
 
     // Ya hay un cobro suyo esperando en este celular: el mismo embarque no se cobra otra vez; del mismo contacto, se pregunta
@@ -4706,7 +4725,8 @@ function iniciarAnularPase(id_mov, pax, nombreContacto) {
     const cobrable = !_TIPOS_SIN_COBRO.includes(pase.tipo || '') && !!(pase.origenId);
     // Pagos ligados = MISMA guarda que el backend eliminar_movimiento (cualquier fila de caja con este movimiento).
     const pagosLig = (window.cajaData || []).filter(c => (c.id_movimiento || '') === id_mov);
-    const cobrado = Math.round(pagosLig.reduce((a, c) => a + (parseFloat(c.monto) || 0), 0) * 100) / 100;
+    const suma = l => Math.round(l.reduce((a, c) => a + (parseFloat(c.monto) || 0), 0) * 100) / 100;
+    const cobrado = suma(pagosLig.filter(c => c.categoria === 'Cobro'));   // al origen; el candado sí cuenta todo
     const tienePagos = pagosLig.length > 0;
     // Lanchas abiertas hoy
     const hoy = getHoyLocal();
@@ -4744,7 +4764,7 @@ function iniciarAnularPase(id_mov, pax, nombreContacto) {
     html += `<div class="border-t border-gray-100 pt-4"><div class="text-[10px] font-bold text-gray-600 uppercase tracking-widest mb-2">Eliminar registro</div>`;
     if (tienePagos) {
         html += `<div class="bg-gray-100 border border-gray-200 rounded-xl p-3 text-[11px] text-gray-600 leading-snug mb-2">
-            <i class="fas fa-lock mr-1"></i> Este pase tiene un pago registrado (${S(cobrado)}). Para eliminarlo, primero anula el/los cobro(s) en <b>Caja</b> y devuelve la plata.</div>
+            <i class="fas fa-lock mr-1"></i> Este pase tiene un pago registrado (${S(suma(pagosLig))}). Para eliminarlo, primero anula el/los cobro(s) en <b>Caja</b> y devuelve la plata.</div>
             <button disabled class="w-full bg-gray-100 text-gray-400 py-3 rounded-xl font-bold text-[11px] cursor-not-allowed"><i class="fas fa-lock mr-1"></i> Bloqueado — tiene un pago registrado</button>`;
     } else {
         html += `<button class="w-full bg-red-50 text-red-600 border border-red-200 py-3 rounded-xl font-bold text-[11px] hover:bg-red-100 active:scale-95 transition" onclick="eliminarPaseRegistro('${idA}', ${deuda}, '${oA}', ${cobrable && deuda > 0 ? 1 : 0})"><i class="fas fa-trash-alt mr-1"></i> Eliminar este registro</button>`;
@@ -5084,7 +5104,7 @@ function _enEspera() {
     const sueltos = (window.cajaData || []).filter(c => c._syncing && _sinBase(c) && !_esperaIds.has(c.id));
     return !sueltos.length ? _esperaLeida : [..._esperaLeida, ...sueltos.map(c => ({ mov: c.id_movimiento || '', contacto: c.id_contacto || '', cat: c.categoria || 'Cobro', comentario: c.comentarios || '', monto: parseFloat(c.monto) || 0 }))];
 }
-function _sinSubir(idMov, cat) { return !idMov ? 0 : _enEspera().filter(e => e.mov === idMov && (cat === 'Pago Agencia') === (e.cat === 'Pago Agencia')).reduce((a, e) => a + e.monto, 0); }
+function _sinSubir(idMov, cat = 'Cobro') { return !idMov ? 0 : _enEspera().filter(e => e.mov === idMov && e.cat === cat).reduce((a, e) => a + e.monto, 0); }
 function _esperaCambio() {   // el diario cambió: si cambió lo que espera, se repinta
     const antes = _esperaLeida && JSON.stringify(_esperaLeida); _esperaLeida = null;
     if (JSON.stringify(_enEspera()) !== antes && (window.operacionesData || []).length) setTimeout(() => { renderOperaciones(window.operacionesData); actualizarModalSiAbierto(); }, 0);
@@ -5095,7 +5115,7 @@ function _cobroSubido(p, id) {
     if (!id) return true;
     window.cajaData = (window.cajaData || []).filter(c => c.id !== p.localId);
     if (window.cajaData.some(c => c.id === id)) return _cacheCaja();
-    window.cajaData.unshift({ id, id_operacion: p.id_operacion, id_contacto: p.id_contacto, id_movimiento: p.id_movimiento, categoria: p.categoria, monto: parseFloat(p.monto), metodo_pago: p.metodo_pago, comentarios: p.comentarios, foto_url: '', operador: p.operador, timestamp: new Date().toISOString(), _syncing: true });
+    window.cajaData.unshift({ id, id_operacion: p.id_operacion, id_contacto: p.id_contacto, id_movimiento: p.id_movimiento, categoria: p.categoria, monto: parseFloat(p.monto), metodo_pago: p.metodo_pago, comentarios: p.comentarios, foto_url: '', operador: p.operador, timestamp: new Date().toISOString(), _syncing: true, _turno: _cajaTurno() });
     return _cacheCaja();
 }
 // Otra ventana de la app en este mismo celular cambió el diario: si ahí se confirmó un cobro, aquí también cuenta
@@ -5104,7 +5124,7 @@ window.addEventListener('storage', e => {
     const antes = _enEspera().length;
     _esperaLeida = null;
     const menos = _enEspera().length < antes;
-    if (menos) try { window.cajaData = [...JSON.parse(localStorage.getItem(_CACHE_KEY)).caja.filter(c => !(window.cajaData || []).some(x => x.id === c.id)), ...(window.cajaData || [])]; } catch (e) {}
+    if (menos) try { window.cajaData = [...JSON.parse(localStorage.getItem(_CACHE_KEY)).caja.filter(c => !(window.cajaData || []).some(x => x.id === c.id)).map(c => ({ ...c, _syncing: true, _turno: _cajaTurno() })), ...(window.cajaData || [])]; } catch (e) {}
     _pintarCola();
     if (menos) { renderOperaciones(window.operacionesData || []); actualizarModalSiAbierto(); fetchDashboardData(); }
 });
