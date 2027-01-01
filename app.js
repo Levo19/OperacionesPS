@@ -1568,7 +1568,7 @@ async function abrirBoletaMuelle() {
   const servicios = boot.servicios || [];
   const precioDef = Number(boot.precio_defecto) || (servicios[0] && servicios[0].precio) || 30;
   _facM = {
-    tab: 'emitir', servicios, paquete: paq || [], tc: Number(boot.tipo_cambio) || 0, serieB: boot.serie_boleta || 'B002', serieF: boot.serie_factura || 'F002', precioDef,
+    tab: 'emitir', servicios, paquete: paq || [], tcs: {}, tcEst: {}, tcP: {}, serieB: boot.serie_boleta || 'B002', serieF: boot.serie_factura || 'F002', precioDef,
     tipo: 2,
     // VARIOS por defecto (con su ×) — el flujo más común del muelle; buscar solo si hace falta
     cliente: { doc_tipo: '0', doc_numero: '', nombre: 'Cliente varios' },
@@ -1815,8 +1815,8 @@ function _facMSouthHtml() {
   const puede = hayVenta && _facMPuede();
   const hint = !hayVenta ? ((S.items || []).length ? ' · falta ponerle precio' : ' · agrega un servicio') : (_facMPuede() ? '' : ' · faltan requisitos');
   const detrM = S.tipo === 1 && !S.export && _facMTotalSoles(t.total) > 700;   // SPOT: el umbral es en SOLES
-  // Montos con la misma regla del papel (comprobante-share.js): en soles, al tipo de cambio de hoy. Sin tipo de cambio se avisa sin monto.
-  const detr = detrM && window.CPEShare && window.CPEShare.detraccion({ tipo: 1, moneda: _facMMoneda(), tipo_cambio: S.tc, detraccion: true }, { total: t.total, grav: 1, exportacion: 0 }) || {};
+  // Montos con la misma regla del papel (comprobante-share.js): en soles, al tipo de cambio de hoy.
+  const detr = detrM && window.CPEShare && window.CPEShare.detraccion({ tipo: 1, moneda: _facMMoneda(), tipo_cambio: _facMTC(), detraccion: true }, { total: t.total, grav: 1, exportacion: 0 }) || {};
   return `${S.tipo === 1 ? `<div style="margin-bottom:10px"><button onclick="_facMToggleExport()" title="${S.export ? 'Volver a factura nacional 18%' : 'Exportación de servicios (turismo receptivo) — 0% IGV'}" style="width:100%;padding:9px;border-radius:10px;border:1px solid ${S.export ? '#0ea5e9' : '#e5e7eb'};background:${S.export ? 'rgba(14,165,233,.1)' : '#fff'};color:${S.export ? '#0369a1' : '#6b7280'};font-weight:800;font-size:12.5px;cursor:pointer">${PSM.ic('🌎', 'globo')} ${S.export ? 'Exportación 0% IGV — activa' : '¿Exportación? (turista extranjero)'}</button></div>` : ''}<div id="facm-pago">${_facMPagoHTML(t)}</div>
     <div id="facm-reglas">${_facMReglasHtml()}</div>
     ${detrM ? `<div style="margin:8px 0;padding:7px 10px;border:1px solid #A81C2D;background:#FBF0EE;border-radius:8px;line-height:1.35">
@@ -2023,16 +2023,37 @@ function _facMMoneda() {
 function _facMSim(m) { return String(m || 'PEN').toUpperCase() === 'USD' ? 'US$' : 'S/'; }
 function _facMSimCPE() { return _facMSim(_facMMoneda()); }
 // Los umbrales legales (S/700 identificar, S/700 detracción, S/2000 bancarización) están en SOLES:
-// una venta en dólares se convierte con el TC oficial que trae el bootstrap. Sin TC no se convierte
-// (peor caso: se pide el requisito igual, nunca se lo salta).
+// una venta en dólares se convierte con el tipo de cambio del día. Si no cargó no se supone ninguno: devuelve null y no se emite.
 function _facMTotalSoles(total) {
-  const S = _facM;
-  if (!S || _facMMoneda() !== 'USD') return Number(total) || 0;
-  // Sin TC disponible se usa un PISO conservador (el dólar no ha bajado de 3.0 en años): así el
-  // umbral se exige de más y nunca se omite un requisito legal por falta de dato.
-  const tc = Number(S.tc) > 0 ? Number(S.tc) : 3.0;
-  return window.CPEShare ? window.CPEShare.enSoles(total, tc) : Math.round((Number(total) || 0) * tc * 100) / 100;
+  if (!_facM || _facMMoneda() !== 'USD') return Number(total) || 0;
+  const tc = _facMTC();
+  return tc ? _facMEnSoles(total, tc) : null;
 }
+function _facMEnSoles(total, tc) { return window.CPEShare ? window.CPEShare.enSoles(total, tc) : Math.round((Number(total) || 0) * tc * 100) / 100; }
+// ── TIPO DE CAMBIO DEL DÍA ── en hora de Lima. La base lo lee y, si falta, lo pide a la fuente.
+function _facMHoyLima() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Lima', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+function _facMTC() { return (_facM && _facM.tcs[_facMHoyLima()]) || null; }
+function _facMTCFalta() { return _facMMoneda() === 'USD' && !_facMTC(); }
+function _facMTCTexto() { return _facM.tcEst[_facMHoyLima()] === 'falta' ? 'Falta el tipo de cambio de hoy.' : 'Buscando el tipo de cambio de hoy…'; }
+function _facMTCBusca() {
+  const S = _facM, f = _facMHoyLima();
+  if (S.tcs[f]) return Promise.resolve(S.tcs[f]);
+  if (S.tcP[f]) return S.tcP[f];
+  S.tcEst[f] = 'pide';
+  return S.tcP[f] = Promise.race([window.SupaAPI.tcDelDia(f), new Promise(ok => setTimeout(ok, 12000))]).catch(() => null).then(d => {
+    const v = d && d.fecha === f ? Number(d.venta) || 0 : 0;
+    if (v > 0) S.tcs[f] = v;
+    S.tcEst[f] = v > 0 ? 'listo' : 'falta'; S.tcP[f] = null;
+    if (_facM === S) _facMTCPinta();
+    return S.tcs[f] || null;
+  });
+}
+// Si se está escribiendo en el pago, espera a que termine para no quitarle el teclado.
+function _facMTCPinta() {
+  const el = document.getElementById('facm-south'), q = document.activeElement;
+  if (el && q && q.tagName === 'INPUT' && el.contains(q)) q.addEventListener('blur', () => setTimeout(_facMRepaintSouth, 0), { once: true }); else _facMRepaintSouth();
+}
+function _facMTCReintenta() { resTap(); resHap(8); _facMTCBusca(); _facMTCPinta(); }
 // Recargo por pago con tarjeta (comisión del POS trasladada al cliente). Va como LÍNEA del CPE:
 // si se cobra 5% más, el comprobante debe declararlo (mayor contraprestación, mismo IGV).
 const _FACM_TARJETA = { rate: 0.05, label: 'Recargo por pago con tarjeta (5%)' };
@@ -2044,6 +2065,7 @@ function _facMRecargo(base) {
 // Motor de reglas SUNAT en vivo: devuelve [{ok, dura, txt}] según el estado actual del modal.
 function _facMReglas() {
   const S = _facM, t = _facMTotal(), cli = S.cliente, rules = [];
+  if (_facMTCFalta()) rules.push({ dura: true, ok: false, txt: _facMTCTexto(), reintenta: /^Falta/.test(_facMTCTexto()) });
   const doc = cli && cli.doc_tipo !== '0' ? (cli.doc_numero || '') : '';
   const esTaxId = cli && cli.doc_tipo === '0' && cli.doc_numero && cli.doc_numero !== '00000000';   // '0' con doc REAL = Tax-ID extranjero
   if (S.export) { // EXPORTACIÓN (0% IGV) — factura a turista/empresa extranjera
@@ -2155,9 +2177,10 @@ function _facMChip(c) {
   return `<span style="font-size:9px;font-weight:800;background:${m[2]};color:${m[1]};border-radius:6px;padding:1px 6px">${m[0]} ${m[3]}</span>`;
 }
 function _facMReglasHtml() {
+  if (_facMTCFalta() && !_facM.tcEst[_facMHoyLima()]) _facMTCBusca();   // primer servicio en dólares: se pide solo
   const rules = _facMReglas();
   if (!rules.length) return '';
-  const filas = rules.map(r => `<div style="display:flex;align-items:center;gap:7px;font-size:11.5px;padding:2px 0;color:${r.ok ? '#15803d' : '#a16207'}"><span style="width:14px">${r.ok ? PSM.ic('✅', 'ok') : PSM.ic('⛔', 'prohibido')}</span>${r.txt}</div>`).join('');
+  const filas = rules.map(r => `<div style="display:flex;align-items:center;gap:7px;font-size:11.5px;padding:2px 0;color:${r.ok ? '#15803d' : '#a16207'}"><span style="width:14px">${r.ok ? PSM.ic('✅', 'ok') : PSM.ic('⛔', 'prohibido')}</span><span>${r.txt}</span>${r.reintenta ? '<button type="button" onclick="_facMTCReintenta()" style="margin-left:auto;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid #8b1a1f;background:#fff;color:#8b1a1f;font-size:12.5px;font-weight:800;cursor:pointer">Reintentar</button>' : ''}</div>`).join('');
   return `<div style="background:#faf7f2;border:1px solid #eadfce;border-radius:11px;padding:9px 11px;margin-bottom:10px"><div style="font-size:10px;color:#9b7d80;font-weight:800;letter-spacing:.5px;margin-bottom:3px">REQUISITOS SUNAT</div>${filas}</div>`;
 }
 function _facMPuede() { return _facMReglas().every(r => !r.dura || r.ok); }   // ¿cumple todas las reglas duras?
@@ -2193,6 +2216,7 @@ function _facMEmitir() {
   if (!items.length || (t.total <= 0 && !soloGratis)) return _facMErr('Agrega al menos un servicio con monto');
   if (soloGratis && S.tipo === 1) return _facMErr('Una factura no puede ser 100% gratuita — usa boleta o agrega la línea cobrada');
   if (items.some(it => !it.gratis && (Number(it.precio) || 0) <= 0)) return _facMErr('Hay un servicio a S/0 — márcalo como cortesía');
+  if (_facMTCFalta()) return _facMErr(_facMTCTexto());
   if (!_facMPuede()) return _facMErr('Faltan requisitos SUNAT — revisa la lista');
   if (S.pagoTipo === 'mixto') { const p = _facMPagoMxCalc(t.total); if (!(p.ef > 0 && p.vi > 0)) return _facMErr('Mixto: reparte el total entre Efectivo y Virtual'); }
   if (S._emitCd && (window.performance.now() - S._emitCd) < 600) return;   // anti doble-toque
@@ -2220,10 +2244,15 @@ function _facMEmitir() {
 }
 async function _facMSend(entry) {
   entry.estado = 'enviando'; entry._err = null; _facMRepaintFeed();
-  let r;
-  try { r = await window.SupaAPI.post('emitir_comprobante', entry._payload); }
-  catch (e) { r = { status: 'error', message: e.message }; }
+  let r; const b = entry._payload, usd = b.moneda === 'USD', f = _facMHoyLima();
+  try {
+    // en dólares, primero el tipo de cambio de hoy: sin él no se manda nada
+    const tc = usd ? await _facMTCBusca() : 1;
+    if (usd && tc && b.tipo === 1 && !b.exportacion) b.detraccion = _facMEnSoles(entry.total, tc) > 700;
+    r = tc ? await window.SupaAPI.post('emitir_comprobante', b) : { status: 'error', message: 'Falta el tipo de cambio de hoy. Toca Reintentar en unos minutos.' };
+  } catch (e) { r = { status: 'error', message: e.message }; }
   if (!_facM) return;
+  if (usd && r && r.status === 'error' && /Falta el tipo de cambio/.test(r.message || '')) { delete _facM.tcs[f]; _facM.tcEst[f] = 'falta'; }
   if (r && r.status !== 'error' && (r.id || r.numero) && r.estado !== 'rechazada') {
     entry.estado = (r.estado === 'pendiente') ? 'pendiente' : 'ok';
     entry.serie = r.serie; entry.numero = r.numero;

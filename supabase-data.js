@@ -243,6 +243,7 @@
   }
   async function facturacionConfig() { try { return (await rpc('get_facturacion_config')) || {}; } catch (e) { return {}; } }
   async function facturacionBootstrap() { try { return (await rpc('get_facturacion_bootstrap')) || {}; } catch (e) { return {}; } }
+  async function tcDelDia(fecha) { return rpc('tc_del_dia', { p_fecha: fecha || null }, 12000); }   // tipo de cambio de ese día; venta vacía si no cargó
   async function paqueteFac() { try { return (await rpc('listar_paquete_zarpe')) || []; } catch (e) { return []; } }
   async function guardarClienteFac(cli) { try { return await rpc('guardar_cliente', { p: cli }); } catch (e) { return { ok: false, message: e.message }; } }
   async function buscarContactosFac(q) { try { return (await rpc('buscar_contactos_fac', { p_q: q })) || []; } catch (e) { return []; } }
@@ -273,5 +274,5 @@
   async function pushSuscribir(j) {
     return rpc('push_suscribir', { p: { app: 'muelle', endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 180) } }, 10000);
   }
-  window.SupaAPI = { marcarCola: p => rpc('muelle_cola_marcar', { p }, 12000), sb, ping, pushEstado, pushSuscribir, logout, sesion, estadoApp, getDashboardData, getPersonal, post, facturacionMuelle, listarServiciosFac, consultarDocumento, facturacionConfig, facturacionBootstrap, paqueteFac, guardarClienteFac, buscarContactosFac, listarComprobantesDia, solicitarAnulacion, extraerZarpe, registrarZarpePax, listarZarpePax, marcarZarpePaxFacturado, conciliacionZarpe, balanceTributos, registrarCompra };
+  window.SupaAPI = { tcDelDia, marcarCola: p => rpc('muelle_cola_marcar', { p }, 12000), sb, ping, pushEstado, pushSuscribir, logout, sesion, estadoApp, getDashboardData, getPersonal, post, facturacionMuelle, listarServiciosFac, consultarDocumento, facturacionConfig, facturacionBootstrap, paqueteFac, guardarClienteFac, buscarContactosFac, listarComprobantesDia, solicitarAnulacion, extraerZarpe, registrarZarpePax, listarZarpePax, marcarZarpePaxFacturado, conciliacionZarpe, balanceTributos, registrarCompra };
 })();
