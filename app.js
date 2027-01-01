@@ -613,7 +613,7 @@ function _cerrarOpsAntiguas() {
     });
 
     // Mostrar aviso
-    let detalle = stale.map(op => `<li class="text-[11px] text-orange-800 font-bold">${op.bote} · ${op.fecha} · ${op.id}</li>`).join('');
+    let detalle = stale.map(op => `<li class="text-[11px] text-orange-800 font-bold"><a href="#" role="button" style="display:flex;align-items:center;min-height:44px;color:inherit;text-decoration:underline" onclick="window.Ya && window.Ya.lancha('${op.id}');return false">${op.bote} · ${op.fecha} · ${op.id}</a></li>`).join('');
     let bs = document.createElement('div');
     bs.id = '_stale-ops-bs';
     bs.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:flex-end;';
@@ -810,7 +810,7 @@ function _cambioRechazado(res, id_mov) {
     const abierta = !document.getElementById('modal-gestion-bote').classList.contains('hidden');
     clearTimeout(window._syncTimer);
     if (abierta) syncManifestBg(); else fetchDashboardDataBg();
-    const dice = () => alert(PSM.t('⚠️ No se guardó el cambio.') + '\n\n' + String((res && res.message) || 'Error').replace(/^[A-Z_]+: /, ''));
+    const dice = () => (window.Ya && window.Ya.rechazo(res)) || alert(PSM.t('⚠️ No se guardó el cambio.') + '\n\n' + String((res && res.message) || 'Error').replace(/^[A-Z_]+: /, ''));
     if (document.visibilityState !== 'hidden') return dice();
     document.addEventListener('visibilitychange', dice, { once: true });
 }
@@ -3085,7 +3085,7 @@ function _ejecutarAnularOp(id_op) {
     }
     fetchPostBg('anular_operacion', { id_operacion: id_op, creador: myOpName }).then(res => {
         if (res.status === 'error') {
-            mostrarToast(res.message, 'error');
+            if (!(window.Ya && window.Ya.rechazo(res))) mostrarToast(res.message, 'error');
             fetchDashboardDataBg();
             return;
         }
@@ -4297,7 +4297,7 @@ function onCajaContactoChange() {
     }
 }
 
-function confirmarCaja() {
+function confirmarCaja(esOtroPago) {
     let modo        = document.getElementById('caja-modo').value;
     let cat         = document.getElementById('caja-categoria').value;
     let monto       = document.getElementById('caja-monto').value;
@@ -4314,9 +4314,10 @@ function confirmarCaja() {
 
     // Ya hay un cobro suyo esperando en este celular: el mismo embarque no se cobra otra vez; del mismo contacto, se pregunta
     _esperaLeida = null;   // se relee el diario: pudo cambiarlo otra ventana de la app
-    if (idMovimiento && _sinSubir(idMovimiento, cat) > 0) { alert('Este embarque ya tiene un registro sin subir en este celular. Espera a que suba: no lo registres otra vez.'); return; }
-    if (cat === 'Cobro' && !idMovimiento && idContacto) {
+    if (idMovimiento && _sinSubir(idMovimiento, cat) > 0) { if (window.Ya) { window.Ya.embarqueSinSubir(idMovimiento, cat); return; } alert('Este embarque ya tiene un registro sin subir en este celular. Espera a que suba: no lo registres otra vez.'); return; }
+    if (cat === 'Cobro' && !idMovimiento && idContacto && esOtroPago !== true) {
         const esp = _enEspera().filter(e => e.cat === 'Cobro' && e.contacto === idContacto && (!/^CON-00/i.test(idContacto) || e.comentario === comentario)).reduce((a, e) => a + e.monto, 0);
+        if (esp > 0 && window.Ya) { window.Ya.otroPago(esp, idContacto, comentario).then(si => { if (si) confirmarCaja(true); }); return; }
         if (esp > 0 && !confirm(PSM.t('Ya hay S/ ' + esp.toFixed(2) + ' de este contacto sin subir en este celular.') + '\n\n¿Este es otro pago distinto?')) return;
     }
 
@@ -4523,7 +4524,7 @@ function eliminarMovimiento(id_mov, pax) {
     window.editandoMovId = null;
     resetFormularioVenta();
     fetchPostBg('eliminar_movimiento', { id_mov, creador: myOpName }).then(res => {
-        if(res.status === 'error') { alert(res.message); fetchDashboardData(); }
+        if(res.status === 'error') { if (!(window.Ya && window.Ya.rechazo(res))) alert(res.message); fetchDashboardData(); }
         // Limpiar del registro de eliminados cuando GAS confirma
         if (window._deletedMovIds) window._deletedMovIds.delete(id_mov);
     });

@@ -1,11 +1,15 @@
 // Service Worker — Operaciones PS
-const CACHE_NAME = 'ops-v111';
+const CACHE_NAME = 'ops-v113';
 const SHELL = [
     './index.html',
-    './app.js?v=72',
-    './supabase-data.js?v=72',
-    './supabase-shim.js?v=72',
-    './comprobante-share.js?v=72',
+    './app.js?v=74',
+    './supabase-data.js?v=74',
+    './llegar.js?v=74',
+    './muelle-llegar.js?v=74',
+    './ya.js?v=74',
+    './muelle-ya.js?v=74',
+    './supabase-shim.js?v=74',
+    './comprobante-share.js?v=74',
     './logo.png',
     './manifest.json',
     './icon.svg',
@@ -14,12 +18,12 @@ const SHELL = [
     './logos/ficha-640.png',
     './logos/favicon.svg',
     './logos/logo-fondo-oscuro.svg',
-    './muelle-diseno.js?v=72',
-    './muelle-diseno.css?v=72',
-    './muelle-iconos.css?v=72',
-    './diseno-comun/ps-interruptor.js?v=72',
-    './diseno-comun/ps-diseno.css?v=72',
-    './diseno-comun/ps-diseno.mjs?v=72',
+    './muelle-diseno.js?v=74',
+    './muelle-diseno.css?v=74',
+    './muelle-iconos.css?v=74',
+    './diseno-comun/ps-interruptor.js?v=74',
+    './diseno-comun/ps-diseno.css?v=74',
+    './diseno-comun/ps-diseno.mjs?v=74',
     './diseno-comun/letras/inter.woff2',
     './diseno-comun/letras/jetbrains-mono.woff2',
     './diseno-comun/letras/space-grotesk.woff2'
@@ -129,11 +133,30 @@ self.addEventListener('push', e => {
         data: { url: d.url || './' }
     }));
 });
+// ── El toque de un aviso ──
+// Abre ESTA app, no la primera ventana que haya: en una misma dirección puede haber otras. Si ya está abierta no se recarga
+// (se perdería lo que esté a medio llenar): se le dice qué mostrar y ella pregunta si hace falta. Ver llegar.js.
+async function irAlAviso(destino) {
+    const base = self.registration.scope, u = new URL(destino, base), id = u.searchParams.get('aviso') || (u.searchParams.get('fac') === 'guardian' ? 'cpe' : '');
+    const todas = await clients.matchAll({ type: 'window', includeUncontrolled: true }), mias = todas.filter(c => c.url.startsWith(base));
+    const responde = c => new Promise(ok => { const k = new MessageChannel(); k.port1.onmessage = () => ok(c); setTimeout(() => ok(null), 700); c.postMessage({ tipo: 'ps-aviso?' }, [k.port2]); });
+    const vivas = (await Promise.all(todas.map(responde))).filter(Boolean);
+    const portada = c => [base, base + 'index.html'].includes(c.url.split(/[?#]/)[0]);
+    const mia = vivas.find(c => mias.includes(c)) || mias.find(portada);   // dormida no responde, pero al volver al frente mira lo anotado
+    try {
+        if (mia) {
+            if (id) {
+                const t = Date.now();
+                await caches.open('ps-aviso').then(c => c.put(base + '__aviso', new Response(JSON.stringify({ id, t })))).catch(() => {});
+                mia.postMessage({ tipo: 'ps-aviso', id, t });
+            }
+            return await mia.focus();
+        }
+        if (vivas[0]) { const v = await vivas[0].focus(); vivas[0].postMessage({ tipo: 'ps-aviso-ir', url: u.href }); return v; }
+    } catch (e) { /* el teléfono no dejó traerla al frente: se abre */ }
+    return clients.openWindow(u.href);
+}
 self.addEventListener('notificationclick', e => {
     e.notification.close();
-    const target = new URL((e.notification.data && e.notification.data.url) || './', self.location.href).href;
-    e.waitUntil(clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
-        for (const c of list) { if ('focus' in c) return c.focus(); }
-        return clients.openWindow(target);
-    }));
+    e.waitUntil(irAlAviso((e.notification.data && e.notification.data.url) || './'));
 });
