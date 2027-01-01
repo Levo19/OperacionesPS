@@ -191,17 +191,24 @@ function _facFormaPago(c) {
   return m ? s + ' · ' + m : s;
 }
 
+function _facEnSoles(total, tc) {
+  return Math.floor((Math.round((Number(total) || 0) * 100) * Math.round(Number(tc) * 1e6) + 5e5) / 1e6) / 100;
+}
+
 function _facDetraccion(c, T) {
   if (Number(c && c.tipo) !== 1) return null;                 // solo FACTURA
   // Exportación (0% IGV) NO está sujeta a detracción — es una operación sin porción gravada.
   if ((Number(T && T.exportacion) || 0) > 0 || (Number(T && T.grav) || 0) <= 0) return null;
-  var total = Number(T && T.total) || 0;
-  if (total <= _FAC_DETRACCION.umbral) return null;   // SPOT aplica a operaciones MAYORES a S/700 (backend: v_total > 700)
-  var monto = Math.round(total * _FAC_DETRACCION.rate * 100) / 100;
+  var total = Number(T && T.total) || 0, usd = _facSim(c.moneda) !== 'S/', tc = Number(c.tipo_cambio) || 0;
+  var soles = !usd ? total : tc > 0 ? _facEnSoles(total, tc) : null;
+  if (usd && c.detraccion != null ? !c.detraccion : !(soles > _FAC_DETRACCION.umbral)) return null;   // SPOT aplica a operaciones MAYORES a S/700
+  var guardado = Number(c.detraccion_total) || 0, monto = null;
+  if (soles != null) monto = _facEnSoles(soles, _FAC_DETRACCION.rate);
+  else if (guardado > total * _FAC_DETRACCION.rate * 1.5) monto = guardado;   // las facturas antiguas lo guardaron en dólares: ese no sirve
   return {
     rate: _FAC_DETRACCION.rate,
     monto: monto,
-    neto: Math.round((total - monto) * 100) / 100,   // lo que el cliente paga directo al proveedor
+    neto: soles == null ? null : Math.round((soles - monto) * 100) / 100,   // lo que el cliente paga directo al proveedor
     codigo: _FAC_DETRACCION.codigo, concepto: _FAC_DETRACCION.concepto,
     banco: _FAC_DETRACCION.banco, cuenta: String(_FAC_DETRACCION.cuenta || '').trim()
   };
@@ -209,8 +216,9 @@ function _facDetraccion(c, T) {
 
 function _facDetraccionTexto(d) {
   var pct = (d.rate * 100).toLocaleString('es-PE', { maximumFractionDigits: 2 });
-  return 'Operación sujeta al Sistema de Pago de Obligaciones Tributarias (SPOT) — Detracción ' + pct + '% : S/ ' +
-    _facMoney(d.monto) + ' — Cód. ' + d.codigo + ' (' + d.concepto + ') — Cta. ' + d.banco + ' N° ' + (d.cuenta || '(pendiente de configurar)');
+  return 'Operación sujeta al Sistema de Pago de Obligaciones Tributarias con el Gobierno Central (SPOT) — Detracción ' + pct + '%' +
+    (d.monto == null ? '' : ' : S/ ' + _facMoney(d.monto)) + ' — Cód. ' + d.codigo + ' (' + d.concepto + ')' +
+    (d.cuenta ? ' — Cta. ' + d.banco + ' N° ' + d.cuenta : '');   // sin cuenta guardada no se escribe nada a medias
 }
 
 function _facDetraccionHTML(c, T, compact) {
@@ -220,8 +228,8 @@ function _facDetraccionHTML(c, T, compact) {
   var fsRow = compact ? '9px' : '10.5px';
   var pct = (d.rate * 100).toLocaleString('es-PE', { maximumFractionDigits: 2 });
   return '<div style="margin:' + (compact ? '5px 0' : '9px 0') + ';padding:' + pad + ';border:1px solid #A81C2D;background:#FBF0EE;border-radius:6px;line-height:1.35">' +
-    '<div style="display:flex;justify-content:space-between;gap:8px;font-weight:900;color:#A81C2D;font-size:' + fsRow + '"><span>Neto a pagar al proveedor</span><span>S/ ' + _facMoney(d.neto) + '</span></div>' +
-    '<div style="display:flex;justify-content:space-between;gap:8px;font-weight:800;color:#A81C2D;font-size:' + fsRow + ';margin-top:1px"><span>Detracción ' + pct + '% → depositar en cta. BN</span><span>S/ ' + _facMoney(d.monto) + '</span></div>' +
+    (d.neto == null ? '' : '<div style="display:flex;justify-content:space-between;gap:8px;font-weight:900;color:#A81C2D;font-size:' + fsRow + '"><span>Neto a pagar al proveedor</span><span>S/ ' + _facMoney(d.neto) + '</span></div>') +
+    '<div style="display:flex;justify-content:space-between;gap:8px;font-weight:800;color:#A81C2D;font-size:' + fsRow + ';margin-top:1px"><span>Detracción ' + pct + '% → depositar en cta. BN</span>' + (d.monto == null ? '' : '<span>S/ ' + _facMoney(d.monto) + '</span>') + '</div>' +
     '<div style="font-weight:700;color:#A81C2D;font-size:' + fs + ';letter-spacing:.01em;margin-top:3px">' + _facEsc(_facDetraccionTexto(d)) + '</div></div>';
 }
 
@@ -314,6 +322,7 @@ function _facQRDataUrl(str) {
 async function _facRasterizar(c, fmt) {
   const h2c = await _facEnsureH2C();
   try { await _facEnsureQR(); } catch (e) {}   // QR nítido en la imagen
+  if (_facDetraccion(c, _facPdfTotales(c))) await _facCuentaBN();
   const esA4 = fmt === 'a4';
   const width = esA4 ? 900 : 384;   // A4 apaisado ancho / 80mm ~ 384px (58mm útil a ~192dpi se ve premium)
   const host = document.createElement('div');
@@ -492,6 +501,7 @@ async function _facGenPDF(c, fmtOverride) {
   const logo = await _facLoadLogo();
   const fmt = fmtOverride || (_facState._pdf && _facState._pdf.fmt) || 'a4';
   const T = _facPdfTotales(c);
+  if (_facDetraccion(c, T)) await _facCuentaBN();
   const num = _facNumFmt(c);
   const ncL = _facNCLegal(c);   // bloque legal SUNAT si es Nota de Crédito
   const B = !!(window.PSM && window.PSM.on);   // diseño nuevo
@@ -787,8 +797,29 @@ async function _facGenPDF(c, fmtOverride) {
   return doc;
 }
 
+function _facCuentaSinLeer() {
+  if (document.getElementById('fac-cta-sinleer')) return;
+  var el = document.createElement('button'); el.id = 'fac-cta-sinleer'; el.type = 'button'; el.setAttribute('role', 'status');
+  el.style.cssText = 'position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147482000;width:max-content;max-width:calc(100vw - 24px);box-sizing:border-box;padding:11px 16px;border:1px solid #f59e0b;border-radius:12px;background:#fffbeb;color:#78350f;font:700 13px/1.4 system-ui,sans-serif;text-align:left;box-shadow:0 8px 24px rgba(0,0,0,.25);cursor:pointer';
+  el.textContent = 'No se pudo leer la cuenta de detracciones. Esta factura sale sin ese número.';
+  el.onclick = function (e) { e.stopPropagation(); el.remove(); };
+  document.body.appendChild(el);
+  var cuenta = function () { if (!document.hidden) { document.removeEventListener('visibilitychange', cuenta); setTimeout(function () { el.remove(); }, 10000); } };
+  document.addEventListener('visibilitychange', cuenta); cuenta();
+}
+
 // ── Compartir (propio de OPS) ──
 var _cpeSending = false;   // guard de reentrada de compartirCPE (declarado a nivel de módulo)
+// Lee la cuenta de detracciones que el administrador guardó en el Panel. Espera corta: si la base no responde, el papel sale sin ese dato.
+var _facCta = { d: null, t: 0 };
+async function _facCuentaBN() {
+  if (_facCta.d && Date.now() - _facCta.t < 60000) return;
+  try {
+    var r = await Promise.race([window.SupaAPI.sb.rpc('detraccion_cuenta_ver'), new Promise(function (ok) { setTimeout(ok, 4000); })]);
+    if (r && !r.error && r.data) { _facCta = { d: r.data, t: Date.now() }; _FAC_DETRACCION.cuenta = String(r.data.cuenta || ''); }
+  } catch (e) {}
+  if (!_facCta.d) _facCuentaSinLeer();
+}
 // ── Compartir (propio de OPS) ──
 // ── Subida a Storage (bucket comprobante-pdfs) → enlace firmado ~1 año. '' si falla. ──
 async function _cpeSubir(sb, c, ext, blobPng) {
@@ -810,7 +841,7 @@ async function _cpeSubir(sb, c, ext, blobPng) {
 function _cpeMensaje(c, T, linksBlock) {
   var num = _facNumFmt(c), tipo = _facTipoWord(c);
   var nom = String(c.cliente_nombre || '').trim();
-  var marca = _FAC_EMISOR.marca, total = 'S/ ' + _facMoney(T.total);
+  var marca = _FAC_EMISOR.marca, total = _facSim(c.moneda) + ' ' + _facMoney(T.total);
   var esExp = (Number(T.exportacion) || 0) > 0;
   return '¡Hola ' + (nom || '') + '! 👋🌊\n\n'
     + 'Aquí tienes tu *' + tipo + ' ' + num + '* por un total de *' + total + '*.'
@@ -862,5 +893,5 @@ async function compartirCPE(c, opts) {
   restore(); try { if (window.resOk) resOk(); } catch (e) {}
 }
 
-window.CPEShare = { compartir: compartirCPE, rasterizar: function (c, fmt) { return _facRasterizar(c, fmt); } };
+window.CPEShare = { compartir: compartirCPE, rasterizar: function (c, fmt) { return _facRasterizar(c, fmt); }, enSoles: _facEnSoles, detraccion: _facDetraccion };
 })();

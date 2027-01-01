@@ -16,10 +16,10 @@ const CONSTS = ['_FAC_EMISOR', '_FAC_DETRACCION', '_FAC_UNIDAD'];
 const FUNCS = [
   '_facMoney', '_facEsc', '_facEnsureJsPDF', '_facEnsureH2C', '_facEnsureQR', '_facLoadLogo',
   '_facEnteroLetras', '_facMontoLetras', '_facNumFmt', '_facTipoWord', '_facTipoShort', '_facTipoSlug',
-  '_facSim', '_facTituloDoc', '_facInferDocTipo', '_facFormaPagoBase', '_facPagoDetalle', '_facFormaPago', '_facDetraccion', '_facDetraccionTexto',
+  '_facSim', '_facTituloDoc', '_facInferDocTipo', '_facFormaPagoBase', '_facPagoDetalle', '_facFormaPago', '_facEnSoles', '_facDetraccion', '_facDetraccionTexto',
   '_facDetraccionHTML', '_facNCLegal', '_facNCLegalHTML', '_facDocModWord', '_facPdfItems',
   '_facPdfTotales', '_facTotRows', '_facQRData', '_facQRDataUrl', '_facRasterizar',
-  '_facPdfPreviewHTML', '_facGenPDF'
+  '_facPdfPreviewHTML', '_facGenPDF', '_facCuentaSinLeer'
 ];
 // Funciones de compartir PROPIAS de OPS (no vienen de PS) — se preservan del módulo actual.
 const CPE_FUNCS = ['_cpeSubir', '_cpeMensaje', '_cpePuedeArchivos', 'compartirCPE'];
@@ -73,9 +73,19 @@ ${funcs}
 
 // ── Compartir (propio de OPS) ──
 var _cpeSending = false;   // guard de reentrada de compartirCPE (declarado a nivel de módulo)
+// Lee la cuenta de detracciones que el administrador guardó en el Panel. Espera corta: si la base no responde, el papel sale sin ese dato.
+var _facCta = { d: null, t: 0 };
+async function _facCuentaBN() {
+  if (_facCta.d && Date.now() - _facCta.t < 60000) return;
+  try {
+    var r = await Promise.race([window.SupaAPI.sb.rpc('detraccion_cuenta_ver'), new Promise(function (ok) { setTimeout(ok, 4000); })]);
+    if (r && !r.error && r.data) { _facCta = { d: r.data, t: Date.now() }; _FAC_DETRACCION.cuenta = String(r.data.cuenta || ''); }
+  } catch (e) {}
+  if (!_facCta.d) _facCuentaSinLeer();
+}
 ${cpeFuncs}
 
-window.CPEShare = { compartir: compartirCPE, rasterizar: function (c, fmt) { return _facRasterizar(c, fmt); } };
+window.CPEShare = { compartir: compartirCPE, rasterizar: function (c, fmt) { return _facRasterizar(c, fmt); }, enSoles: _facEnSoles, detraccion: _facDetraccion };
 })();
 `;
 }
