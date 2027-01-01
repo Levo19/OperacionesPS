@@ -1,10 +1,14 @@
 <!DOCTYPE html>
 <html lang="es" data-app="muelle">
 <head>
+<script>
+/* ¿El relevo es de la misma app? La primera vez que se abre, la página ya está recién bajada: recargarla solo cortaría lo que se está haciendo. */
+(() => { const s = navigator.serviceWorker, mio = new URL('./sw.js', location.href).href; let antes = s?.controller?.scriptURL; window._cambioMio = () => { const era = antes; antes = s.controller?.scriptURL; return era === mio; }; })();
+</script>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Operaciones PS</title>
-    <script src="diseno-comun/ps-interruptor.js?v=78"></script>
+    <script src="diseno-comun/ps-interruptor.js?v=80"></script>
 
     <!-- PWA -->
     <link rel="manifest" href="manifest.json">
@@ -168,10 +172,10 @@
     .facm-step:active { transform: scale(.85); }
     </style>
     <!-- Diseño B (guinda y dorado): solo actúa con html[data-ps="b"] -->
-    <link rel="stylesheet" href="diseno-comun/ps-diseno.css?v=78">
-    <link rel="stylesheet" href="muelle-iconos.css?v=78">
-    <link rel="stylesheet" href="muelle-diseno.css?v=78">
-    <script type="module" src="diseno-comun/ps-diseno.mjs?v=78"></script>
+    <link rel="stylesheet" href="diseno-comun/ps-diseno.css?v=80">
+    <link rel="stylesheet" href="muelle-iconos.css?v=80">
+    <link rel="stylesheet" href="muelle-diseno.css?v=80">
+    <script type="module" src="diseno-comun/ps-diseno.mjs?v=80"></script>
 </head>
 <body class="font-sans antialiased text-gray-800">
 
@@ -824,6 +828,8 @@
                 </div>
             </div>
 
+            <button id="btn-no-aceptados" class="w-full mb-4 bg-white rounded-2xl shadow-sm border border-gray-100 p-3 text-left text-xs font-bold text-gray-600 active:scale-95 transition" style="min-height:44px" onclick="_verRechazados(true)">Registros no aceptados y ya anotados</button>
+
             <!-- Sub-tabs -->
             <div class="flex border-b border-gray-200 mb-4 bg-white rounded-t-2xl overflow-hidden shadow-sm">
                 <button class="fin-tab-btn active flex-1" onclick="switchFinanzas('pases', this)"><i class="fas fa-people-carry mr-1"></i>Pases</button>
@@ -911,15 +917,15 @@
     </nav>
     <!-- Cutover a Supabase (camino B). El shim no hace nada hasta USE_SUPABASE=true en supabase-shim.js -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="muelle-diseno.js?v=78"></script>
-    <script src="llegar.js?v=78"></script>
-    <script src="supabase-data.js?v=78"></script>
-    <script src="supabase-shim.js?v=78"></script>
-    <script src="comprobante-share.js?v=78"></script>
-    <script src="app.js?v=78"></script>
-    <script src="muelle-llegar.js?v=78"></script>
-    <script src="ya.js?v=78"></script>
-    <script src="muelle-ya.js?v=78"></script>
+    <script src="muelle-diseno.js?v=80"></script>
+    <script src="llegar.js?v=80"></script>
+    <script src="supabase-data.js?v=80"></script>
+    <script src="supabase-shim.js?v=80"></script>
+    <script src="comprobante-share.js?v=80"></script>
+    <script src="app.js?v=80"></script>
+    <script src="muelle-llegar.js?v=80"></script>
+    <script src="ya.js?v=80"></script>
+    <script src="muelle-ya.js?v=80"></script>
     <script>
         const OPS_VERSION = 'v' + new URL(document.querySelector('script[src*="app.js?v="]').src).searchParams.get('v');   // la de app.js: no hay que cambiarla a mano
         try { document.getElementById('ver-tag').textContent = OPS_VERSION; } catch(e) {}
@@ -928,7 +934,7 @@
             const hojas = 'body > [id^="modal-"]:not(#modal-backdrop):not(#modal-update), #_llegada-bs, #_anular-op-bs, #_stale-ops-bs, [id^="facm-"]';
             if ([...document.querySelectorAll(hojas)].some(e => e.getClientRects().length)) return false;
             if (typeof pendingPostRequests !== 'undefined' && pendingPostRequests > 0) return false;
-            if (window._offlineQBusy) return false;
+            if (window._offlineQBusy || document.querySelector('ps-llegar[data-hoja]')) return false;
             // Subidas y guardados que van directo a la base. Pasados 5 minutos se dan por colgados: una red que nunca
             // contesta no puede dejar la app sin actualizar para siempre.
             const reciente = t => !!t && Date.now() - t < 300000;
@@ -954,7 +960,7 @@
                 }).catch(err => console.warn('SW no registrado:', err));
             });
             // Cuando un SW nuevo toma el control → recargar para servir archivos frescos
-            navigator.serviceWorker.addEventListener('controllerchange', () => window.recargarCuandoLibre());
+            navigator.serviceWorker.addEventListener('controllerchange', () => { if (_cambioMio()) window.recargarCuandoLibre(); });
         }
     </script>
 </body>

@@ -4497,7 +4497,7 @@ function _avisarCajaRechazada(res, cat, monto) {
         return;
     }
     alert(PSM.t('⚠️ No se guardó: ' + cat + ' de S/ ' + parseFloat(monto).toFixed(2)) + '\n\n' + String(res.message || 'Error').replace(/^[A-Z_]+: /, '')
-        + (res.tarde ? '\n\nSigue en la barra roja de abajo, con su motivo. No lo registres otra vez: toma captura y avisa al administrador.' : ''));
+        + (res.tarde ? '\n\nSigue guardado. Toca la barra roja de abajo para ver el motivo y qué hacer. No lo registres otra vez.' : ''));
     if (res.qid && !res.tarde) setTimeout(() => _qRemove(res.qid), 2000);   // si cerraron la app con el aviso abierto, esto no corre y el registro sigue
 }
 
@@ -5075,17 +5075,17 @@ function _qPonFoto(qid, foto) {
     const q = _qRead(), it = q.find(i => i.qid === qid);
     if (!it) return;
     it.payload = { ...it.payload, foto_base64: foto }; it.sinFoto = false;
-    if (!_qWrite(q)) { _qSacaFoto(it); _qWrite(q); }
+    if (!_qWrite(q) && !_resueltosCeden(() => _qWrite(q))) { _qSacaFoto(it); _qWrite(q); }
 }
 // esperaFoto: la foto se está preparando; el registro se anota ya, sin ella
 function _qAdd(action, payload, esperaFoto) {
     const qid = _qNuevoId();
     const q = _qRead();
-    const it = { qid, action, payload, ts: Date.now(), sid: _Q_SID, inflight: true, intentos: 0, sinFoto: !!esperaFoto };
+    const it = { qid, action, payload, quien: myOpName || '', ts: Date.now(), sid: _Q_SID, inflight: true, intentos: 0, sinFoto: !!esperaFoto };
     q.push(it);
     // Una foto grande no cabe en la memoria del celular: se guarda el registro sin ella, que lo que no se puede perder es el dinero
     // (si el espacio lo ocupan fotos de otros registros, salen esas, de la más nueva a la más vieja)
-    for (let i = q.length - 1, cupo = _qWrite(q); !cupo && i >= 0; i--) if (q[i].qid && q[i].payload && q[i].payload.foto_base64) { _qSacaFoto(q[i]); cupo = _qWrite(q); }
+    for (let i = q.length - 1, cupo = _qWrite(q) || _resueltosCeden(() => _qWrite(q)); !cupo && i >= 0; i--) if (q[i].qid && q[i].payload && q[i].payload.foto_base64) { _qSacaFoto(q[i]); cupo = _qWrite(q); }
     return qid;
 }
 function _qRemove(qid) { delete _qFotos[qid]; const q = _qRead(); const n = q.filter(i => i.qid !== qid); if (n.length !== q.length) _qWrite(n); }
@@ -5134,11 +5134,11 @@ function _qPendientes() { return _qRead().filter(i => !(i.inflight && i.sid === 
 // compat: llamadas viejas
 function _enqueueOffline(action, payload) { const qid = _qAdd(action, payload); _qPatch(qid, { inflight: false }); }
 
-// opts.todos: incluye los ya rechazados (solo a pedido del operador) · opts.silencio: sin toasts (reintentos automáticos)
+// opts.solo: solo ese registro, aunque esté rechazado (a pedido del operador) · opts.silencio: sin toasts (reintentos automáticos)
 async function _processOfflineQueue(opts) {
     opts = opts || {};
     if (window._offlineQBusy) return;   // ya hay un vaciado en curso (online + resume pueden coincidir)
-    const lote = _qPendientes().filter(i => opts.todos || (i.intentos || 0) < _Q_MAX_INTENTOS_ERR);
+    const lote = _qPendientes().filter(i => opts.solo ? i.qid === opts.solo && !i.marca : (i.intentos || 0) < _Q_MAX_INTENTOS_ERR);
     if (!lote.length) return;
     window._offlineQBusy = true;
     let enviados = 0, sinRed = 0, conError = 0;
@@ -5221,22 +5221,131 @@ function _pintarCola() {
     bar.innerHTML = '<span style="font-size:20px">' + (conErr ? PSM.ic('⛔', 'prohibido') : PSM.ic('⏳', 'arena')) + '</span><span style="flex:1">'
         + (window._qSinEspacio ? 'Memoria del celular llena: no se pudo guardar un registro. Avisa al administrador.'
            : (pend.length + ' registro' + (pend.length > 1 ? 's' : '') + ' SIN SUBIR a la base de datos. No cierres la app.'
-              + (conErr ? '<br><small style="font-weight:600">' + conErr + ' con error — toca para ver</small>' : '<br><small style="font-weight:600">' + (navigator.onLine ? 'Subiendo…' : 'Sin señal: se suben solos al volver la conexión') + '</small>')))
-        + '</span><span style="background:rgba(255,255,255,.2);border-radius:10px;padding:6px 10px">Subir</span>';
+              + (conErr ? '<br><small style="font-weight:600">' + conErr + (conErr > 1 ? ' no fueron aceptados' : ' no fue aceptado') + ' — toca para ver</small>' : '<br><small style="font-weight:600">' + (navigator.onLine ? 'Subiendo…' : 'Sin señal: se suben solos al volver la conexión') + '</small>')))
+        + '</span><span style="background:rgba(255,255,255,.2);border-radius:10px;padding:6px 10px">' + (conErr ? 'Ver' : 'Subir') + '</span>';
 }
+// Lo que la base rechazó no se reenvía al tocar la barra ni un aviso: se muestra cada uno y se decide uno por uno.
+// «Ya lo anoté» deja una línea para el administrador. Hasta que la base la confirme, el registro sigue pendiente aquí; después pasa a «Ya anotados», de donde se puede devolver.
+const _RESUELTOS_KEY = 'sot_cola_resueltos';
+function _resueltos() { try { const r = JSON.parse(localStorage.getItem(_RESUELTOS_KEY) || '[]'); return Array.isArray(r) ? r : []; } catch (e) { return []; } }
+function _resueltosPon(l) { try { localStorage.setItem(_RESUELTOS_KEY, JSON.stringify(l)); return true; } catch (e) { return false; } }
+// Falta espacio para algo nuevo: primero ceden las fotos de lo ya anotado, de la más vieja a la más nueva
+function _resueltosCeden(cupo) {
+    const r = _resueltos();
+    for (const it of r) if (it.payload && it.payload.foto_base64) { _qSacaFoto(it); if (_resueltosPon(r) && cupo()) return true; }
+    return false;
+}
+// Pasa un registro de una lista a la otra. Primero sale y después entra, porque con la memoria llena no caben las dos copias; si no entra ni sin su foto, vuelve a donde estaba.
+function _qMueve(qid, aResueltos) {
+    const q = _qRead(), r = _resueltos(), it = (aResueltos ? q : r).find(i => i.qid === qid);
+    if (!it) return false;
+    const sin = l => l.filter(i => i.qid !== qid), { marca, resuelto, ...limpio } = it;
+    const pon = aResueltos ? x => _resueltosPon([...sin(_resueltos()), { ...x, resuelto: Date.now() }]) : x => _qWrite([...sin(q), { ...x, inflight: false }]);
+    if (!(aResueltos ? _qWrite(sin(q)) : _resueltosPon(sin(r)))) return false;
+    if (pon(limpio)) return true;
+    if (limpio.payload && limpio.payload.foto_base64) { const x = { ...limpio }; _qSacaFoto(x); if (pon(x)) return true; }
+    if (!aResueltos) _resueltosPon(r);
+    _qWrite(q);
+    return false;
+}
+const _quienAnoto = i => String(i.quien || (i.payload || {}).operador || (i.payload || {}).creador || '').trim();
+const _puedeDecidir = i => !!window._esAdminMuelle || !_quienAnoto(i) || _quienAnoto(i).toLowerCase() === String(myOpName || '').trim().toLowerCase();
+const _NOMBRE_COLA = { abrir_operacion: 'Abrir lancha', registrar_movimiento: 'Pasajeros', registrar_movimiento_pax: 'Pasajeros', registrar_transaccion: 'Caja', nueva_reserva: 'Reserva', asignar_reserva: 'Embarque', derivar_pase: 'Pase', pase_desde_reserva: 'Pase', zarpar_operacion: 'Zarpe', confirmar_llegada: 'Llegada', eliminar_movimiento: 'Eliminar', eliminar_transaccion: 'Eliminar caja', actualizar_adicionales: 'Adicionales', editar_operacion: 'Editar lancha', anular_operacion: 'Anular lancha', anular_pase: 'Anular pase', convertir_pase_a_compra: 'Compra' };
+function _dicePayload(i) { const p = i.payload || {}, m = p.monto != null && p.monto !== '' ? p.monto : p.monto_total; return { que: _NOMBRE_COLA[i.action] || 'Registro', quien: String(p.nombre_contacto || p.cliente || p.aliado || p.categoria || p.id_operacion || ''), monto: m != null && m !== '' ? (parseFloat(m) || 0).toFixed(2) : '' }; }
+
+function _marcaEn(qid, marca) {   // deja o quita la marca, esté en la lista que esté
+    const q = _qRead(), a = q.find(i => i.qid === qid);
+    if (a) { if (marca) a.marca = marca; else delete a.marca; return _qWrite(q); }
+    const r = _resueltos(), b = r.find(i => i.qid === qid);
+    if (!b) return false;
+    if (marca) b.marca = marca; else delete b.marca;
+    return _resueltosPon(r);
+}
+const _marcados = () => [..._qRead(), ..._resueltos()].filter(i => i.marca && (i.marca.por || '') === (myOpName || ''));   // cada marca sale con la sesión de quien la hizo
+let _marcaBusy = null;
+function _enviarMarcas() { return _marcaBusy || (_marcaBusy = _enviarMarcasYa().finally(() => { _marcaBusy = null; })); }
+async function _enviarMarcasYa() {
+    const vistas = new Set();
+    for (let it; navigator.onLine && (it = _marcados().find(i => !vistas.has(i.marca.id)));) {
+        const m = it.marca, d = _dicePayload(it);
+        vistas.add(m.id);
+        if (!m.enviada && !_marcaEn(it.qid, { ...m, enviada: true })) continue;
+        try { await window.SupaAPI.marcarCola({ marca: m.id, registro: it.qid, que: m.que, accion: d.que, detalle: [d.quien, (it.payload || {}).comentarios].filter(Boolean).join(' · '), monto: d.monto, anotado_at: new Date(it.ts).toISOString(), anotado_por: _quienAnoto(it), motivo: String(it.error || '') }); }
+        catch (e) { continue; }
+        const ahora = _marcados().find(i => i.qid === it.qid);
+        if (!ahora || ahora.marca.id !== m.id) continue;   // mientras tanto se cambió de idea: eso sale en la vuelta siguiente
+        if (m.que === 'ya') _qMueve(it.qid, true);
+        else if (_resueltos().some(i => i.qid === it.qid)) _qMueve(it.qid, false);
+        else _marcaEn(it.qid, null);
+    }
+    _pintarCola();
+}
+window.addEventListener('online', () => _enviarMarcas());
+setInterval(() => { if (navigator.onLine && window._muelleLogueado && _marcados().length) _enviarMarcas(); }, 30000);
+
+let _colaAbierta = false;
+// La barra: sube lo que espera y, si hay rechazados, abre la ventana. El aviso «sube tus datos» abre la misma.
 function _verCola() {
-    if (navigator.onLine) _processOfflineQueue({ todos: true });
-    const pend = _qPendientes();
-    const conErr = pend.filter(i => i.error);
-    if (!conErr.length) return;
-    const NOMBRE = { abrir_operacion: 'Abrir lancha', registrar_movimiento: 'Pasajeros', registrar_transaccion: 'Caja', nueva_reserva: 'Reserva', asignar_reserva: 'Embarque', derivar_pase: 'Pase', pase_desde_reserva: 'Pase', zarpar_operacion: 'Zarpe', confirmar_llegada: 'Llegada', eliminar_movimiento: 'Eliminar', eliminar_transaccion: 'Eliminar caja', actualizar_adicionales: 'Adicionales', editar_operacion: 'Editar lancha', anular_operacion: 'Anular lancha', anular_pase: 'Anular pase', convertir_pase_a_compra: 'Compra' };
-    const txt = conErr.map(i => {
-        const p = i.payload || {};
-        const quien = p.nombre_contacto || p.cliente || p.aliado || p.categoria || p.id_operacion || '';
-        const monto = p.monto != null ? ' S/' + p.monto : (p.monto_total != null ? ' S/' + p.monto_total : '');
-        return '• ' + (NOMBRE[i.action] || i.action) + ' ' + quien + monto + ' (' + new Date(i.ts).toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit' }) + ')\n   ↳ ' + (i.error || '');
-    }).join('\n');
-    alert('Estos registros fueron RECHAZADOS por el servidor y siguen guardados en tu celular.\nToma captura y avisa al administrador:\n\n' + txt);
+    if (navigator.onLine) _processOfflineQueue();   // solo lo que espera
+    _verRechazados();
+}
+async function _verRechazados(siempre) {
+    if (_colaAbierta) return;
+    const L = window.Llegar, E = L.esc, hora = t => new Date(t).toLocaleString('es-PE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const dice = i => {
+        const d = _dicePayload(i), de = _quienAnoto(i), c = (i.payload || {}).comentarios;
+        if (!_puedeDecidir(i)) return `<p style="margin:0"><b>${E(d.que)}</b><br><span style="color:#6D4F47">${E(hora(i.ts))}<br>Lo anotó ${E(de)}. Solo esa persona o un administrador puede decidirlo.</span></p>`;
+        return `<p style="margin:0"><b>${E([d.que, d.quien].filter(Boolean).join(' · '))}${d.monto ? ' · S/ ' + d.monto : ''}</b><br><span style="color:#6D4F47">${E(hora(i.ts))}${c ? ' · ' + E(c) : ''}${de ? '<br>Lo anotó ' + E(de) : ''}</span></p>`;
+    };
+    const linea = (x) => `<p style="margin:8px 0 0">${x}</p>`, motivo = i => E(String(i.error || 'sin detalle').replace(/^[A-Z_]+: /, '')), foto = i => i.sinFoto ? linea('<b>La foto no está guardada: consérvala.</b>') : '';
+    const tarjeta = (x) => `<div style="border:1.5px solid #EBDCC0;border-radius:16px;background:#FFFDF9;padding:12px 14px;margin:0 0 10px">${x}</div>`;
+    const boton = (i, v, t) => _puedeDecidir(i) ? `<button type="button" data-v="${E(v + ':' + i.qid)}">${t}</button>` : '';
+    const halla = qid => [..._qRead(), ..._resueltos()].find(i => i.qid === qid);
+    const espera = m => (m.por || '') === (myOpName || '') ? 'Falta avisar al administrador.' : 'Falta avisar al administrador: sale cuando ' + E(m.por || 'quien lo marcó') + ' entre en este equipo.';
+    const otraVez = i => (i.intentos || 0) > _Q_MAX_INTENTOS_ERR ? linea('<b>«Subir» tampoco funcionó. Avisa al administrador.</b>') : '';
+    let nota = '';
+    _colaAbierta = true;
+    try {
+        for (const q = _qRead(); q.some(i => !i.qid);) { q.forEach(i => { if (!i.qid) i.qid = _qNuevoId(); }); if (!_qWrite(q)) break; }   // ítems de versiones viejas
+        for (;;) {
+            const pend = _qPendientes(), mal = pend.filter(i => (i.intentos || 0) >= _Q_MAX_INTENTOS_ERR), no = mal.filter(i => !i.marca), va = mal.filter(i => i.marca), sigue = pend.filter(i => i.error && !mal.includes(i)), ya = _resueltos();
+            if (!siempre && !nota && !mal.length && !sigue.length) return;
+            const html = (nota ? '<p role="status"><b>' + E(nota) + '</b></p>' : '')
+                + (no.length ? '<p>Siguen guardados aquí y no suben solos.' + (no.some(_puedeDecidir) ? ' Si ya lo registraste otra vez, toca «Ya lo anoté». Si no, toca «Subir».' : '') + '</p>' : '')
+                + no.map(i => tarjeta(dice(i) + (_puedeDecidir(i) ? linea('Motivo: ' + motivo(i)) + otraVez(i) + foto(i) : '') + boton(i, 'ya', 'Ya lo anoté') + boton(i, 'sube', 'Subir'))).join('')
+                + va.map(i => tarjeta(dice(i) + (i.marca.que === 'ya' ? linea('Marcado «Ya lo anoté». ' + espera(i.marca)) + foto(i) + boton(i, 'no', 'Deshacer') : linea('Se está deshaciendo. ' + espera(i.marca))))).join('')
+                + sigue.map(i => tarjeta(dice(i) + linea('Se vuelve a intentar solo.' + (_puedeDecidir(i) ? ' Motivo: ' + motivo(i) : '')))).join('')
+                + '<h3>Ya anotados</h3>' + (ya.length ? ya.slice().reverse().map(i => tarjeta(dice(i) + foto(i) + (i.marca ? linea('Se está deshaciendo. ' + espera(i.marca)) : boton(i, 'no', 'Deshacer')))).join('') : '<p>No hay ninguno.</p>');
+            const v = await L.hoja(mal.length === 1 ? '1 registro no fue aceptado' : mal.length ? mal.length + ' registros no fueron aceptados' : 'Registros no aceptados', html, [['Cerrar', '']]);
+            if (!v) return;
+            nota = '';
+            const corte = v.indexOf(':'), que = v.slice(0, corte), qid = v.slice(corte + 1), it = halla(qid);
+            if (!it || !_puedeDecidir(it)) continue;
+            if (que === 'ya') {
+                if (await L.hoja('¿Ya está anotado otra vez?', tarjeta(dice(it) + foto(it)) + '<p>Dejará de estar pendiente y el administrador lo verá.</p>', [['Volver', ''], ['Sí, ya está', 'si']]) !== 'si') continue;
+                if (!_marcaEn(qid, { id: _qNuevoId(), que: 'ya', por: myOpName || '', ts: Date.now() })) { nota = 'No se pudo guardar el cambio. El registro sigue como estaba.'; continue; }
+                if (navigator.onLine) L.decir('Avisando al administrador…');
+                if (_marcaBusy) await _marcaBusy;
+                await _enviarMarcas();
+                nota = _qRead().some(i => i.qid === qid) ? 'Falta avisar al administrador. Se hace solo cuando haya señal.' : 'Listo. Quedó en «Ya anotados».';
+            } else if (que === 'no') {
+                const enCola = _qRead().some(i => i.qid === qid);
+                if (!enCola && !_qMueve(qid, false)) { nota = 'No se pudo guardar el cambio. El registro sigue como estaba.'; continue; }   // vuelve ya a lo pendiente: se ve en la barra aunque no haya señal
+                if (!_marcaEn(qid, enCola && !it.marca?.enviada ? null : { id: _qNuevoId(), que: 'deshacer', por: myOpName || '', ts: Date.now() })) { nota = 'No se pudo guardar el cambio. El registro sigue como estaba.'; continue; }
+                if (navigator.onLine) L.decir('Avisando al administrador…');
+                if (_marcaBusy) await _marcaBusy;
+                await _enviarMarcas();
+                nota = (halla(qid) || {}).marca ? 'Falta avisar al administrador. Se hace solo cuando haya señal.' : 'Volvió a la lista de no aceptados.';
+            } else if (que === 'sube') {
+                if (await L.hoja('¿Seguro que no lo anotaste otra vez?', tarjeta(dice(it) + foto(it)) + '<p>Si ya está anotado, quedará dos veces.</p>', [['Volver', ''], ['Sí, subir', 'si']]) !== 'si') continue;
+                if (!navigator.onLine) { nota = 'No hay señal. Prueba cuando vuelva.'; continue; }
+                if (window._offlineQBusy) { nota = 'Se está subiendo otro registro. Prueba en un momento.'; continue; }
+                await _processOfflineQueue({ solo: qid, silencio: true });
+                const queda = halla(qid);
+                nota = !queda ? 'Listo, ya subió.' : (queda.intentos || 0) > (it.intentos || 0) ? 'No lo aceptó otra vez. Sigue guardado aquí: avisa al administrador.' : 'No sabemos si subió. Toca «Subir» otra vez; no lo anotes de nuevo. Si sigue igual, avisa al administrador.';
+            }
+        }
+    } finally { _colaAbierta = false; }
 }
 window._verCola = _verCola;
 document.addEventListener('DOMContentLoaded', () => setTimeout(_pintarCola, 500));

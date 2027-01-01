@@ -273,5 +273,5 @@
   async function pushSuscribir(j) {
     return rpc('push_suscribir', { p: { app: 'muelle', endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, ua: navigator.userAgent.slice(0, 180) } }, 10000);
   }
-  window.SupaAPI = { sb, ping, pushEstado, pushSuscribir, logout, sesion, estadoApp, getDashboardData, getPersonal, post, facturacionMuelle, listarServiciosFac, consultarDocumento, facturacionConfig, facturacionBootstrap, paqueteFac, guardarClienteFac, buscarContactosFac, listarComprobantesDia, solicitarAnulacion, extraerZarpe, registrarZarpePax, listarZarpePax, marcarZarpePaxFacturado, conciliacionZarpe, balanceTributos, registrarCompra };
+  window.SupaAPI = { marcarCola: p => rpc('muelle_cola_marcar', { p }, 12000), sb, ping, pushEstado, pushSuscribir, logout, sesion, estadoApp, getDashboardData, getPersonal, post, facturacionMuelle, listarServiciosFac, consultarDocumento, facturacionConfig, facturacionBootstrap, paqueteFac, guardarClienteFac, buscarContactosFac, listarComprobantesDia, solicitarAnulacion, extraerZarpe, registrarZarpePax, listarZarpePax, marcarZarpePaxFacturado, conciliacionZarpe, balanceTributos, registrarCompra };
 })();
