@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>Operaciones PS</title>
-    <script src="diseno-comun/ps-interruptor.js?v=71"></script>
+    <script src="diseno-comun/ps-interruptor.js?v=72"></script>
 
     <!-- PWA -->
     <link rel="manifest" href="manifest.json">
@@ -168,10 +168,10 @@
     .facm-step:active { transform: scale(.85); }
     </style>
     <!-- Diseño B (guinda y dorado): solo actúa con html[data-ps="b"] -->
-    <link rel="stylesheet" href="diseno-comun/ps-diseno.css?v=71">
-    <link rel="stylesheet" href="muelle-iconos.css?v=71">
-    <link rel="stylesheet" href="muelle-diseno.css?v=71">
-    <script type="module" src="diseno-comun/ps-diseno.mjs?v=71"></script>
+    <link rel="stylesheet" href="diseno-comun/ps-diseno.css?v=72">
+    <link rel="stylesheet" href="muelle-iconos.css?v=72">
+    <link rel="stylesheet" href="muelle-diseno.css?v=72">
+    <script type="module" src="diseno-comun/ps-diseno.mjs?v=72"></script>
 </head>
 <body class="font-sans antialiased text-gray-800">
 
@@ -911,11 +911,11 @@
     </nav>
     <!-- Cutover a Supabase (camino B). El shim no hace nada hasta USE_SUPABASE=true en supabase-shim.js -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="muelle-diseno.js?v=71"></script>
-    <script src="supabase-data.js?v=71"></script>
-    <script src="supabase-shim.js?v=71"></script>
-    <script src="comprobante-share.js?v=71"></script>
-    <script src="app.js?v=71"></script>
+    <script src="muelle-diseno.js?v=72"></script>
+    <script src="supabase-data.js?v=72"></script>
+    <script src="supabase-shim.js?v=72"></script>
+    <script src="comprobante-share.js?v=72"></script>
+    <script src="app.js?v=72"></script>
     <script>
         const OPS_VERSION = 'v' + new URL(document.querySelector('script[src*="app.js?v="]').src).searchParams.get('v');   // la de app.js: no hay que cambiarla a mano
         try { document.getElementById('ver-tag').textContent = OPS_VERSION; } catch(e) {}

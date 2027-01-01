@@ -81,7 +81,7 @@ function _facLoadLogo() {
   if (_facLogoPromise) return _facLogoPromise;
   _facLogoPromise = fetch(_facLogoSrc()).then(r => r.ok ? r.blob() : Promise.reject(new Error('no logo')))
     .then(b => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error('logo')); fr.readAsDataURL(b); }))
-    .catch(() => null);
+    .catch(() => { _facLogoPromise = null; return null; });
   return _facLogoPromise;
 }
 
@@ -511,9 +511,14 @@ async function _facGenPDF(c, fmtOverride) {
     // ── A4 HORIZONTAL (apaisado · 297×210) — layout profesional que aprovecha el ancho ──
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const W = 297, H = 210, M = 16;
-    // Cabecera: logo + emisor (izq)
+    // Cabecera: logo + emisor (izq); crece con el texto
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
+    const rzL = doc.splitTextToSize(_FAC_EMISOR.razon, 150);
+    doc.setFontSize(8.5);
+    const dirL = doc.splitTextToSize(rucLine + '   ·   ' + _FAC_EMISOR.direccion, 150);
+    const cabMas = Math.max(0, 27 + 3.8 * rzL.length + 3.4 * dirL.length - 39);
     if (B) {
-      doc.setFillColor(...guinda); doc.roundedRect(M - 4, 8, W - 2 * M + 8, 34, 2.5, 2.5, 'F');
+      doc.setFillColor(...guinda); doc.roundedRect(M - 4, 8, W - 2 * M + 8, 34 + cabMas, 2.5, 2.5, 'F');
       if (logo) { doc.setFillColor(...blanco); doc.roundedRect(M, 12, 26, 26, 4, 4, 'F'); _facLogoPdf(doc, logo, M + 1, 13, 24, 24); }
     } else if (logo) { _facLogoPdf(doc, logo, M, 13, 26, 22); }
     const hx = logo ? M + 32 : M;
@@ -521,10 +526,8 @@ async function _facGenPDF(c, fmtOverride) {
     doc.setTextColor(...(B ? blanco : guinda)); doc.setFont('helvetica', 'bold'); doc.setFontSize(19);
     doc.text(_FAC_EMISOR.marca, hx, y); y += 6;
     doc.setTextColor(...(B ? blanco : ink)); doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
-    const rzL = doc.splitTextToSize(_FAC_EMISOR.razon, 150);
     doc.text(rzL, hx, y); y += 3.8 * rzL.length + 1;
     doc.setTextColor(...(B ? blanco : gray)); doc.setFontSize(8.5);
-    const dirL = doc.splitTextToSize(rucLine + '   ·   ' + _FAC_EMISOR.direccion, 150);
     doc.text(dirL, hx, y); y += 3.4 * dirL.length;
     if (_FAC_EMISOR.actividad) { doc.setFontSize(7.5); doc.setTextColor(...(B ? blanco : [150, 150, 150])); doc.text(_FAC_EMISOR.actividad, hx, y); }
     // Recuadro documento (arriba-derecha)
@@ -536,35 +539,42 @@ async function _facGenPDF(c, fmtOverride) {
     doc.text(_facTituloDoc(c), bx + bw / 2, 22, { align: 'center', maxWidth: bw - 6 });
     doc.setFontSize(15); doc.setTextColor(...ink); doc.text(num, bx + bw / 2, 33, { align: 'center' });
     // Línea divisoria
-    let hy = 44;
+    let hy = 44 + cabMas;
     doc.setDrawColor(...guinda); doc.setLineWidth(0.9); doc.line(M, hy, W - M, hy); hy += 8;
     // Datos del cliente (izq) + fecha/moneda (der)
     doc.setFontSize(10);
     doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('CLIENTE', M, hy);
-    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text(String(c.cliente_nombre || 'Cliente varios'), M + 24, hy);
+    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); 
+    const altoL = 4.1, hyF = hy;
+    const nomL = doc.splitTextToSize(String(c.cliente_nombre || 'Cliente varios'), bx - M - 30);
+    doc.text(nomL, M + 24, hy); hy += (nomL.length - 1) * altoL;
     doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('DOCUMENTO', M, hy + 6.5);
     doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text(String(c.cliente_doc || '—'), M + 24, hy + 6.5);
-    doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('FECHA', bx, hy);
-    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text(fecha || '—', bx + 24, hy);
+    doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('FECHA', bx, hyF);
+    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text(fecha || '—', bx + 24, hyF);
     doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('MONEDA', bx, hy + 6.5);
     doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text(String(c.moneda || 'PEN'), bx + 24, hy + 6.5);
     // Forma de pago (izq) + tipo de operación (der) — campos SUNAT
     doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('FORMA DE PAGO', M, hy + 13);
-    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text(_facFormaPago(c), M + 34, hy + 13);
+    doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); 
+    const fpL = doc.splitTextToSize(_facFormaPago(c), bx - M - 40);
+    doc.text(fpL, M + 34, hy + 13);
     doc.setTextColor(...gray); doc.setFont('helvetica', 'bold'); doc.text('OPERACIÓN', bx, hy + 13);
     doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.text('Venta interna', bx + 24, hy + 13);
+    hy += (fpL.length - 1) * altoL;
     // ── Bloque legal Nota de Crédito (SUNAT): a qué doc modifica + motivo ──
     let ncExtra = 0;
     if (ncL) {
       const ly = hy + 20;
+      doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
+      const mL = doc.splitTextToSize('MOTIVO: ' + (ncL.motivo || '—'), 194 - M - 8), mMas = (mL.length - 1) * 3.5;
       doc.setFillColor(250, 244, 224); doc.setDrawColor(...guinda); doc.setLineWidth(0.4);
-      doc.roundedRect(M, ly, 194 - M, 13, 1.8, 1.8, 'FD');
+      doc.roundedRect(M, ly, 194 - M, 13 + mMas, 1.8, 1.8, 'FD');
       doc.setTextColor(...guinda); doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
       doc.text('MODIFICA A: ' + (ncL.ref || '—'), M + 4, ly + 5.3);
       doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
-      const mL = doc.splitTextToSize('MOTIVO: ' + (ncL.motivo || '—'), 194 - M - 8);
-      doc.text(mL[0] || '', M + 4, ly + 10.2);
-      ncExtra = 16;
+      doc.text(mL, M + 4, ly + 10.2);
+      ncExtra = 16 + mMas;
     }
     // ── Zona de cuerpo: tabla de ítems (izq, ancha) + bloque de totales (der) ──
     const topY = hy + 22 + ncExtra;
@@ -581,16 +591,18 @@ async function _facGenPDF(c, fmtOverride) {
     ry = topY + 14;
     doc.setTextColor(...ink); doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
     T.items.forEach(i => {
-      const lines = doc.splitTextToSize(String(i.descripcion), colUM - M - 14);
+      const lines = doc.splitTextToSize(String(i.descripcion), colUM - M - 14), altoF = Math.max(6.5, lines.length * 5);
+      if (ry + altoF > H - 16) { doc.addPage(); ry = 22; }
       doc.text(lines, M + 3, ry);
       doc.text(_FAC_UNIDAD, colUM, ry, { align: 'right' });
       doc.text(String(i.cantidad), colCant, ry, { align: 'right' });
       doc.text(_facMoney(i.precio), colPU, ry, { align: 'right' });
       doc.text(_facMoney(i.cantidad * i.precio), colImp, ry, { align: 'right' });
-      ry += Math.max(6.5, lines.length * 5);
+      ry += altoF;
       doc.setDrawColor(232, 232, 232); doc.setLineWidth(0.2); doc.line(M, ry - 3.8, tblR, ry - 3.8);
     });
     // Bloque de totales (derecha) — desglose por tipo de operación (alto dinámico)
+    const hojas = doc.getNumberOfPages(); doc.setPage(1);
     const totR = _facTotRows(T);
     const gx = 205, gw = W - M - gx, boxH = totR.length * 7 + 22;
     doc.setFillColor(250, 246, 239); doc.setDrawColor(...guinda); doc.setLineWidth(0.5);
@@ -607,12 +619,15 @@ async function _facGenPDF(c, fmtOverride) {
     doc.setDrawColor(...guinda); doc.setLineWidth(0.5); doc.line(glx, gy - 3.5, grx, gy - 3.5); gy += 1.5;
     gRow('TOTAL', T.total, true);
     // Monto en letras (bajo la tabla de ítems)
-    let letY = Math.max(ry, topY + boxH + 6) + 4;
+    doc.setPage(hojas);
+    let letY = (hojas > 1 ? ry : Math.max(ry, topY + boxH + 6)) + 4;
+    const cabe = (alto) => { if (letY + alto > H - 14) { doc.addPage(); letY = 20; } };
     doc.setTextColor(...ink); doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
-    doc.splitTextToSize(letras, tblR - M).forEach(ln => { doc.text(ln, M, letY); letY += 4; });
+    const letL = doc.splitTextToSize(letras, tblR - M); cabe(letL.length * 4);
+    letL.forEach(ln => { doc.text(ln, M, letY); letY += 4; });
     // ── Sello EXPORTACIÓN (0% IGV) + Observaciones del emisor ──
     if ((Number(T.exportacion) || 0) > 0) {
-      letY += 1;
+      letY += 1; cabe(9.5);
       doc.setFillColor(224, 242, 254); doc.setDrawColor(125, 211, 252); doc.setLineWidth(0.3);
       doc.roundedRect(M, letY, 104, 6.5, 3.2, 3.2, 'FD');
       doc.setTextColor(7, 89, 133); doc.setFont('helvetica', 'bold'); doc.setFontSize(8);
@@ -621,7 +636,7 @@ async function _facGenPDF(c, fmtOverride) {
     }
     if (String(c.observaciones || '').trim()) {
       const oLines = doc.splitTextToSize('OBSERVACIONES: ' + String(c.observaciones).trim(), W - 2 * M - 8);
-      const oh = oLines.length * 4 + 4.5;
+      const oh = oLines.length * 4 + 4.5; cabe(oh);
       doc.setFillColor(253, 250, 242); doc.setDrawColor(227, 217, 196); doc.setLineWidth(0.3);
       doc.roundedRect(M, letY, W - 2 * M, oh, 1.8, 1.8, 'FD');
       doc.setTextColor(90, 74, 42); doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5);
@@ -631,8 +646,9 @@ async function _facGenPDF(c, fmtOverride) {
     // ── Detracción (SPOT) — bloque legal, solo FACTURA ≥ umbral ──
     const detr = _facDetraccion(c, T);
     if (detr) {
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(9);
       const dLines = doc.splitTextToSize(_facDetraccionTexto(detr), W - 2 * M - 8);
-      const dh = dLines.length * 4 + 4.5;
+      const dh = dLines.length * 4 + 4.5; cabe(dh);
       doc.setFillColor(251, 240, 238); doc.setDrawColor(...guinda); doc.setLineWidth(0.4);
       doc.roundedRect(M, letY, W - 2 * M, dh, 1.8, 1.8, 'FD');
       doc.setTextColor(...guinda); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
@@ -640,7 +656,8 @@ async function _facGenPDF(c, fmtOverride) {
       letY += dh + 3;
     }
     // Pie SUNAT + QR + hash (parte inferior de la página)
-    const footY = Math.min(letY + 8, H - 26);
+    if (letY > 175) { doc.addPage(); letY = 20; }
+    const footY = Math.min(letY + 8, H - 31);
     doc.setDrawColor(220, 220, 220); doc.setLineWidth(0.3); doc.line(M, footY - 6, W - M, footY - 6);
     // QR a la izquierda del pie
     let footTextX = M;
@@ -651,12 +668,15 @@ async function _facGenPDF(c, fmtOverride) {
     const vendA4 = String(c.creado_por || '').trim();
     const foot = doc.splitTextToSize('Representación impresa de la ' + _facTipoShort(c) + ' ELECTRÓNICA. Emitida mediante SUNAT · NubeFact.' + (vendA4 ? '  ·  Emitido por: ' + vendA4 : '') + (hashTxt ? '  ' + hashTxt : ''), W - M - footTextX);
     doc.text(foot, footTextX, footY + 4);
+    for (let hoja = 1; hoja <= doc.getNumberOfPages(); hoja++) {
+    doc.setPage(hoja);
     if (B) {   // firma LevoDev al pie
       doc.setFillColor(10, 37, 64); doc.rect(M - 4, H - 10, W - 2 * M + 8, 7, 'F');
       doc.setTextColor(251, 191, 36); doc.setFont('helvetica', 'bold'); doc.setFontSize(8.5);
       doc.text((window.PSM && window.PSM.firmaTexto) || 'Hecho con LevoDev · levodev.app', W / 2, H - 5.4, { align: 'center' });
     }
     _sello(doc, W, H);
+    }
     return doc;
   }
 
